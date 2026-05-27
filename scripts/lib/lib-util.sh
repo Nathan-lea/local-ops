@@ -60,3 +60,40 @@ notify() {
     fi
     echo "[$title] $message" >&2
 }
+
+# --- 执行日志记录 ---
+# 在每个入口脚本中调用 init_logging，自动在 ops-log/ 下记录执行日志
+
+init_logging() {
+    LOG_START_EPOCH=$(date +%s)
+    LOG_SCRIPT_NAME="${0##*/}"
+    LOG_ARGS="$*"
+    LOG_FILE="${PROJECT_ROOT:-.}/ops-log/$(date '+%Y-%m-%d').md"
+    trap 'log_exec' EXIT
+}
+
+log_exec() {
+    local exit_code=$?
+    local end_time
+    end_time=$(date '+%H:%M:%S')
+    local elapsed=$(( $(date +%s) - LOG_START_EPOCH ))
+    local status
+    if [[ "$exit_code" -eq 0 ]]; then
+        status="成功"
+    else
+        status="失败(exit=${exit_code})"
+    fi
+
+    if [[ ! -f "$LOG_FILE" ]]; then
+        local today
+        today=$(date '+%Y-%m-%d')
+        {
+            echo "# 操作日志 - ${today}"
+            echo ""
+            echo "| 时间 | 脚本 | 参数 | 耗时 | 状态 |"
+            echo "|------|------|------|------|------|"
+        } > "$LOG_FILE" 2>/dev/null || true
+    fi
+
+    echo "| ${end_time} | \`${LOG_SCRIPT_NAME}\` | ${LOG_ARGS:--} | ${elapsed}s | ${status} |" >> "$LOG_FILE" 2>/dev/null || true
+}

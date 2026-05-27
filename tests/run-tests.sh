@@ -10,6 +10,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
+source "$PROJECT_ROOT/scripts/lib/lib-util.sh"
+init_logging "$@"
+
 echo "========================================"
 echo " local-ops 测试套件"
 echo " $(date '+%Y-%m-%d %H:%M:%S')"

@@ -21,6 +21,8 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 INVENTORY="$PROJECT_ROOT/inventory/local.yaml"
 
 source "$PROJECT_ROOT/scripts/lib/lib-yaml.sh"
+source "$PROJECT_ROOT/scripts/lib/lib-util.sh"
+init_logging "$@"
 
 LIB_LOADED=true
 PASS_COUNT=0; WARN_COUNT=0; CRITICAL_COUNT=0; INFO_COUNT=0
