@@ -103,7 +103,11 @@ cmd_run() {
     log_info "清理 Pacman 缓存..."
     if command -v paccache &>/dev/null; then
         local keep
-        paccache -rk3 2>/dev/null && log_success "Pacman 缓存已清理 (保留最近3版)" || log_warn "paccache 执行失败"
+        if paccache -rk3 2>/dev/null; then
+            log_success "Pacman 缓存已清理 (保留最近3版)"
+        else
+            log_warn "paccache 执行失败"
+        fi
     else
         log_warn "paccache 未安装，跳过"
     fi
@@ -112,7 +116,11 @@ cmd_run() {
     log_info "清理 Journald 日志..."
     local max_use
     max_use=$(yaml_get "storage.cleanup.journald_max_use" "$INVENTORY" 2>/dev/null || echo "500M")
-    sudo journalctl --vacuum-size="$max_use" 2>/dev/null && log_success "Journald 日志已限制至 ${max_use}" || log_warn "journalctl 执行失败"
+    if sudo journalctl --vacuum-size="$max_use" 2>/dev/null; then
+        log_success "Journald 日志已限制至 ${max_use}"
+    else
+        log_warn "journalctl 执行失败"
+    fi
 
     # 清理 yay 缓存
     if command -v yay &>/dev/null; then
