@@ -60,7 +60,7 @@ check_file_permissions() {
         local path expected_mode
         path=$(echo "$line" | awk '{print $1}')
         expected_mode=$(echo "$line" | awk '{print $2}')
-        eval expanded_path="$path"
+        expanded_path="${path/#\~/$HOME}"
         [[ ! -e "$expanded_path" ]] && continue
         local actual_mode
         actual_mode=$(stat -c '%a' "$expanded_path" 2>/dev/null || echo "unknown")

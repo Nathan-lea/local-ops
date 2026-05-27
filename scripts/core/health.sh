@@ -95,8 +95,6 @@ check_services 2>/dev/null || true
 check_orphans 2>/dev/null || true
 check_pacnew 2>/dev/null || true
 
-# --- 内联检查函数（尚未提取到模块的） ---
-
 check_services() {
     local services total=0 active=0
     services=$(yaml_list "critical_services" "$INVENTORY")
@@ -107,32 +105,10 @@ check_services() {
             active=$((active+1))
         else
             echo -e "  $(printf '%-24s' "服务: $svc") ${RED}FAIL${NC}   未运行"
-            ((FAIL_COUNT++)) || true
+            FAIL_COUNT=$((FAIL_COUNT + 1))
         fi
     done <<< "$services"
     [[ "$active" -eq "$total" ]] && print_result "systemd 服务" "PASS" "${active}/${total} 活跃"
-}
-
-check_orphans() {
-    local max_threshold
-    max_threshold=$(yaml_get "health_check.max_orphan_packages" "$INVENTORY" 2>/dev/null || echo 20)
-    local orphan_count
-    orphan_count=$(pacman -Qdt 2>/dev/null | wc -l || echo 0)
-    if [[ "$orphan_count" -gt "$max_threshold" ]]; then
-        print_result "孤立软件包" "WARN" "${orphan_count} 个 (阈值 ${max_threshold})"
-    else
-        print_result "孤立软件包" "PASS" "${orphan_count} 个"
-    fi
-}
-
-check_pacnew() {
-    local pacnew_count
-    pacnew_count=$(find /etc -name '*.pacnew' 2>/dev/null | wc -l)
-    if [[ "$pacnew_count" -gt 0 ]]; then
-        print_result "Pacnew 文件" "WARN" "${pacnew_count} 个待处理"
-    else
-        print_result "Pacnew 文件" "PASS" "无待处理文件"
-    fi
 }
 
 # --- 结果汇总 ---

@@ -40,7 +40,7 @@ for app in d['docker_apps']:
 
         if [[ "$enabled" == "true" && "$is_running" == "false" ]]; then
             print_result "Docker: $name" "FAIL" "应运行但未运行"
-            ((mismatch++)) || true
+            mismatch=$((mismatch + 1))
         elif [[ "$enabled" == "false" && "$is_running" == "true" ]]; then
             print_result "Docker: $name" "WARN" "已禁用但仍在运行"
             mismatch=$((mismatch + 1))

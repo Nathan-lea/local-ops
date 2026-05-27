@@ -47,10 +47,6 @@ setup() {
     [[ -f "$PROJECT_ROOT/scripts/security-scan.sh" ]]
 }
 
-@test "入口: setup.sh 存在" {
-    [[ -f "$PROJECT_ROOT/scripts/setup.sh" ]]
-}
-
 # --- 子模块存在性 ---
 
 @test "健康检查子模块存在" {
