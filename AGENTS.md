@@ -6,12 +6,12 @@
 
 ```bash
 # 检查今天健康检查是否已运行
-if ! journalctl --user -u local-ops-health -S today --no-pager 2>/dev/null | grep -q .; then
+if ! journalctl --user SYSLOG_IDENTIFIER=local-ops-health -S today --no-pager 2>/dev/null | grep -q .; then
   ./scripts/health-check.sh
 fi
 
 # 检查今天安全扫描是否已运行
-if ! journalctl --user -u local-ops-security -S today --no-pager 2>/dev/null | grep -q .; then
+if ! journalctl --user SYSLOG_IDENTIFIER=local-ops-security -S today --no-pager 2>/dev/null | grep -q .; then
   ./scripts/security-scan.sh
 fi
 ```

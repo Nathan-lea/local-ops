@@ -126,6 +126,8 @@ echo "========================================"
 echo -e " 结果: ${GREEN}${PASS_COUNT} 通过${NC}, ${YELLOW}${WARN_COUNT} 警告${NC}, ${RED}${CRITICAL_COUNT} 严重${NC}, ${BLUE}${INFO_COUNT} 信息${NC}"
 echo "========================================"
 
+echo "安全扫描结果: ${PASS_COUNT}通过 ${WARN_COUNT}警告 ${CRITICAL_COUNT}严重 ${INFO_COUNT}信息" | systemd-cat -t local-ops-security -p info 2>/dev/null || true
+
 [[ "$CRITICAL_COUNT" -gt 0 ]] && exit 1
 [[ "$WARN_COUNT" -gt 0 ]] && exit 2
 exit 0

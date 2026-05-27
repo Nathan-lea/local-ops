@@ -116,6 +116,8 @@ check_services() {
 echo -e " 结果: ${GREEN}${PASS_COUNT} 通过${NC}, ${YELLOW}${WARN_COUNT} 警告${NC}, ${RED}${FAIL_COUNT} 异常${NC}"
 [[ "$QUIET" != true ]] && echo "========================================"
 
+echo "健康检查结果: ${PASS_COUNT}通过 ${WARN_COUNT}警告 ${FAIL_COUNT}异常" | systemd-cat -t local-ops-health -p info 2>/dev/null || true
+
 [[ "$FAIL_COUNT" -gt 0 ]] && exit 1
 [[ "$WARN_COUNT" -gt 0 ]] && exit 2
 exit 0
