@@ -1,0 +1,12 @@
+[Unit]
+Description=Local Ops Disk Cleanup
+After=network.target
+
+[Service]
+Type=oneshot
+User=owner
+WorkingDirectory=LOCALOPS_ROOT
+ExecStart=LOCALOPS_ROOT/scripts/storage/cleanup.sh run
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=local-ops-cleanup
