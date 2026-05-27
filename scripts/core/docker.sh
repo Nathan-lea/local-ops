@@ -4,21 +4,17 @@
 # local-ops Docker 应用管理脚本
 # ==============================================================================
 # 功能: 统一管理本地 Docker Compose 应用
-# 子命令: up, down, ps, status, logs, renew
+# 子命令: up, down, ps, status, logs, renew, exec, prune, top
 # ==============================================================================
 
 set -euo pipefail
 
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-BLUE='\033[0;34m'
-NC='\033[0m'
+RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BLUE='\033[0;34m'; NC='\033[0m'
 
-log_info()    { echo -e "${BLUE}[INFO]${NC} $1"; }
-log_success() { echo -e "${GREEN}[OK]${NC} $1"; }
-log_warn()    { echo -e "${YELLOW}[WARN]${NC} $1"; }
-log_error()   { echo -e "${RED}[ERROR]${NC} $1"; }
+log_info()    { echo -e "${BLUE}[INFO]${NC} $*"; }
+log_success() { echo -e "${GREEN}[OK]${NC} $*"; }
+log_warn()    { echo -e "${YELLOW}[WARN]${NC} $*"; }
+log_error()   { echo -e "${RED}[ERROR]${NC} $*" >&2; }
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -37,18 +33,20 @@ usage() {
   status <app>   显示单个应用详情
   logs <app>     实时查看应用日志
   renew [app]    更新镜像并重建容器
+  exec <app> <命令>  在运行容器中执行命令（如: docker-apps.sh exec mysql bash）
+  prune          清理未使用的 Docker 资源
+  top [app]      显示容器资源占用排行
 
   -h, --help     显示帮助
 EOF
     exit 0
 }
 
-# 获取所有声明的应用名
+# --- 辅助函数 ---
 get_app_names() {
     yaml_list_objects "docker_apps" "name" "$INVENTORY"
 }
 
-# 获取应用 compose 文件路径
 get_compose_file() {
     local app="$1"
     python3 -c "
@@ -61,7 +59,6 @@ for item in d['docker_apps']:
 " 2>/dev/null
 }
 
-# 获取应用 enabled 状态
 is_app_enabled() {
     local app="$1"
     python3 -c "
@@ -74,34 +71,24 @@ for item in d['docker_apps']:
 " 2>/dev/null
 }
 
-# 运行 docker compose
 compose_cmd() {
-    local app="$1"
-    shift
-    local compose_dir
+    local app="$1"; shift
+    local compose_dir compose_file
     compose_dir=$(get_compose_file "$app")
-    local compose_file="$PROJECT_ROOT/$compose_dir/compose.yaml"
-
-    if [[ ! -f "$compose_file" ]]; then
-        log_error "compose 文件不存在: $compose_file"
-        return 1
-    fi
-
+    compose_file="$PROJECT_ROOT/$compose_dir/compose.yaml"
+    [[ ! -f "$compose_file" ]] && { log_error "compose 文件不存在: $compose_file"; return 1; }
     docker compose -f "$compose_file" "$@"
 }
 
 # --- 子命令: up ---
 cmd_up() {
     local app="${1:-}"
-
     if [[ -n "$app" ]]; then
         log_info "启动 $app..."
         compose_cmd "$app" up -d
         log_success "$app 已启动"
         return
     fi
-
-    # 启动所有 enabled 应用
     while read -r name; do
         [[ -z "$name" ]] && continue
         if [[ $(is_app_enabled "$name") == "true" ]]; then
@@ -116,14 +103,12 @@ cmd_up() {
 # --- 子命令: down ---
 cmd_down() {
     local app="${1:-}"
-
     if [[ -n "$app" ]]; then
         log_info "停止 $app..."
         compose_cmd "$app" down
         log_success "$app 已停止"
         return
     fi
-
     while read -r name; do
         [[ -z "$name" ]] && continue
         log_info "停止 $name..."
@@ -135,7 +120,6 @@ cmd_down() {
 cmd_ps() {
     printf "  %-12s %-10s %-12s %s\n" "应用" "状态" "启用" "端口"
     printf "  %-12s %-10s %-12s %s\n" "----" "----" "----" "----"
-
     while read -r name; do
         [[ -z "$name" ]] && continue
         local enabled running ports
@@ -155,7 +139,6 @@ cmd_ps() {
 cmd_status() {
     local app="${1:-}"
     [[ -z "$app" ]] && { log_error "请指定应用名"; exit 1; }
-
     echo "应用: $app"
     echo "compose: $(get_compose_file "$app")/compose.yaml"
     echo "enabled: $(is_app_enabled "$app")"
@@ -175,7 +158,6 @@ cmd_logs() {
 # --- 子命令: renew ---
 cmd_renew() {
     local app="${1:-}"
-
     if [[ -n "$app" ]]; then
         log_info "更新 $app 镜像..."
         compose_cmd "$app" pull
@@ -183,7 +165,6 @@ cmd_renew() {
         log_success "$app 已更新"
         return
     fi
-
     while read -r name; do
         [[ -z "$name" ]] && continue
         if [[ $(is_app_enabled "$name") == "true" ]]; then
@@ -194,13 +175,72 @@ cmd_renew() {
     done < <(get_app_names)
 }
 
-# --- 参数解析 ---
-if [[ $# -lt 1 ]]; then
-    usage
-fi
+# --- 子命令: exec ---
+cmd_exec() {
+    local app="${1:-}"
+    shift 2>/dev/null || true
+    [[ -z "$app" ]] && { log_error "请指定应用名"; exit 1; }
+    [[ $# -eq 0 ]] && { log_error "请指定要执行的命令"; exit 1; }
+    local container
+    container=$(docker ps --filter "name=^${app}$" --format '{{.Names}}' 2>/dev/null | head -1)
+    [[ -z "$container" ]] && { log_error "容器 $app 未运行"; exit 1; }
+    log_info "在 $app 中执行: $*"
+    docker exec -it "$container" "$@"
+}
 
-COMMAND="$1"
-shift
+# --- 子命令: prune ---
+cmd_prune() {
+    echo ""
+    log_info "Docker 系统资源清理"
+    echo ""
+
+    local img_count net_count vol_count
+    img_count=$(docker images -q 2>/dev/null | wc -l)
+    net_count=$(docker network ls -q 2>/dev/null | wc -l)
+    vol_count=$(docker volume ls -q 2>/dev/null | wc -l)
+
+    echo "  当前状态:"
+    echo "    镜像: ${img_count} 个"
+    echo "    网络: ${net_count} 个"
+    echo "    卷:   ${vol_count} 个"
+    echo ""
+
+    log_info "清理停止的容器..."
+    docker container prune -f 2>/dev/null | grep -v "^$" || true
+
+    log_info "清理悬空镜像..."
+    docker image prune -f 2>/dev/null | grep -v "^$" || true
+
+    log_info "清理未使用网络..."
+    docker network prune -f 2>/dev/null | grep -v "^$" || true
+
+    log_info "清理构建缓存..."
+    docker builder prune -f 2>/dev/null | grep -v "^$" || true
+
+    log_success "Docker 资源清理完成"
+}
+
+# --- 子命令: top ---
+cmd_top() {
+    local app_filter="${1:-}"
+    echo ""
+    printf "  %-20s %8s %8s %10s %8s\n" "容器" "CPU%" "MEM%" "MEM使用" "NET I/O"
+    printf "  %-20s %8s %8s %10s %8s\n" "----" "----" "----" "------" "------"
+    local format_str="{{.Names}}\t{{.CPUPerc}}\t{{.MemPerc}}\t{{.MemUsage}}\t{{.NetIO}}"
+    if [[ -n "$app_filter" ]]; then
+        docker stats --no-stream --format "$format_str" --filter "name=^${app_filter}$" 2>/dev/null | while IFS=$'\t' read -r name cpu mem musage net; do
+            printf "  %-20s %8s %8s %10s %8s\n" "$name" "$cpu" "$mem" "$musage" "$net"
+        done
+    else
+        docker stats --no-stream --format "$format_str" 2>/dev/null | sort -t$'\t' -k2 -rn | while IFS=$'\t' read -r name cpu mem musage net; do
+            printf "  %-20s %8s %8s %10s %8s\n" "$name" "$cpu" "$mem" "$musage" "$net"
+        done
+    fi
+}
+
+# --- 参数解析 ---
+[[ $# -lt 1 ]] && usage
+COMMAND="$1"; shift
 
 case "$COMMAND" in
     up)     cmd_up "$@" ;;
@@ -209,6 +249,9 @@ case "$COMMAND" in
     status) cmd_status "$@" ;;
     logs)   cmd_logs "$@" ;;
     renew)  cmd_renew "$@" ;;
+    exec)   cmd_exec "$@" ;;
+    prune)  cmd_prune ;;
+    top)    cmd_top "$@" ;;
     -h|--help) usage ;;
     *)      log_error "未知命令: $COMMAND"; usage ;;
 esac
