@@ -1,0 +1,66 @@
+# ============================================================
+# local-ops Git 忽略规则
+# ============================================================
+
+# --- 密钥与证书 ---
+*.pem
+*.key
+*.p12
+*.pfx
+*.ppk
+*.cert
+*.crt
+*.jks
+*.keystore
+*.truststore
+
+# --- 凭证与环境变量 ---
+.env
+.env.*
+!.env.example
+credentials
+credentials.*
+*.credentials
+
+# --- SSH ---
+ssh_config
+known_hosts
+id_rsa*
+id_ed25519*
+id_ecdsa*
+
+# --- Docker 数据 ---
+docker/*/data/
+docker/*/.env
+
+# --- 数据库备份 ---
+*.sql
+*.sql.gz
+*.dump
+*.pg_dump
+*.rdb
+*.aof
+
+# --- Terraform ---
+*.tfstate
+*.tfstate.*
+.terraform/
+*.tfvars
+
+# --- Ansible ---
+*vault_password*
+*.vault
+
+# --- 系统与编辑器 ---
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+
+# --- 临时文件 ---
+*.tmp
+*.bak
+*.log

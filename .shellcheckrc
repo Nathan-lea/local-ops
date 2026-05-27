@@ -1,0 +1,15 @@
+# local-ops ShellCheck 配置
+
+# 允许 source 外部文件
+external-sources=true
+
+# 允许 lib 目录的 source 路径
+source-path=scripts/lib/
+
+# 启用所有检查
+enable=all
+
+# 禁用某些规则
+disable=SC2154  # var is referenced but not assigned（用于 source 中定义的变量）
+disable=SC2034  # var appears unused（共享库中的函数）
+disable=SC1091  # 找不到 source 文件（在外部环境中运行）

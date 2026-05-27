@@ -1,0 +1,62 @@
+# ==============================================================================
+# local-ops 通用工具库
+# 提供颜色、日志、确认、通知等公用函数
+# 用法: source 此文件后调用
+# ==============================================================================
+
+# --- 颜色常量 ---
+NC='\033[0m'
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+MAGENTA='\033[0;35m'
+CYAN='\033[0;36m'
+
+# --- 日志函数 ---
+log_info()    { echo -e "${BLUE}[INFO]${NC} $*"; }
+log_success() { echo -e "${GREEN}[OK]${NC} $*"; }
+log_warn()    { echo -e "${YELLOW}[WARN]${NC} $*"; }
+log_error()   { echo -e "${RED}[ERROR]${NC} $*" >&2; }
+log_step()    { echo -e "${CYAN}[STEP]${NC} $*"; }
+log_debug()   { [[ "${DEBUG:-false}" == "true" ]] && echo -e "${MAGENTA}[DEBUG]${NC} $*"; }
+
+# --- 确认提示 ---
+# 用法: confirm "要继续吗？" || exit 1
+confirm() {
+    local prompt="${1:-确认继续？}"
+    local default="${2:-n}"
+    local yn
+    read -rp "$prompt [y/N] " yn
+    case "$yn" in
+        [yY]|[yY][eE][sS]) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# --- 目录和路径定位 ---
+# 在 source 此文件的脚本中调用，设置 SCRIPT_DIR 和 PROJECT_ROOT
+init_paths() {
+    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[1]}")" && pwd)"
+    PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+    INVENTORY="$PROJECT_ROOT/inventory/local.yaml"
+}
+
+# --- 运行时间测量 ---
+timer_start() {
+    TIMER_START=$(date +%s)
+}
+
+timer_end() {
+    local elapsed=$(( $(date +%s) - TIMER_START ))
+    echo "${elapsed}s"
+}
+
+# --- 通知（桌面通知 + stderr） ---
+notify() {
+    local title="$1" message="$2" urgency="${3:-normal}"
+    if command -v notify-send &>/dev/null; then
+        notify-send -u "$urgency" "$title" "$message" 2>/dev/null || true
+    fi
+    echo "[$title] $message" >&2
+}
