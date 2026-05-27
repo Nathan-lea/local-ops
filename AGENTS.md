@@ -55,6 +55,7 @@ fi
 - `--prune`（破坏性）需要显式启用 + 交互确认。
 - `.env` 文件被 gitignore；切勿提交。使用 `.env.example` 作为模板。
 - 所有破坏性变更记录到 `ops-log/YYYY-MM-DD_<描述>.md`，附带回滚方案。
+- **项目结构或命令变更时**，同步更新 `docs/local-ops-intro.pptx`（运行 `/tmp/gen_pptx.py` 重新生成）。
 
 ## systemd 定时器
 
