@@ -6,12 +6,12 @@
 
 ```bash
 # 检查今天健康检查是否已运行
-if ! journalctl --user SYSLOG_IDENTIFIER=local-ops-health -S today --no-pager 2>/dev/null | grep -q .; then
+if ! journalctl SYSLOG_IDENTIFIER=local-ops-health -S today --no-pager 2>/dev/null | grep -q .; then
   ./scripts/health-check.sh
 fi
 
 # 检查今天安全扫描是否已运行
-if ! journalctl --user SYSLOG_IDENTIFIER=local-ops-security -S today --no-pager 2>/dev/null | grep -q .; then
+if ! journalctl SYSLOG_IDENTIFIER=local-ops-security -S today --no-pager 2>/dev/null | grep -q .; then
   ./scripts/security-scan.sh
 fi
 ```
@@ -37,6 +37,8 @@ fi
 | 启动应用 | `./scripts/docker-apps.sh up` |
 | 应用状态 | `./scripts/docker-apps.sh ps` |
 | 健康检查 | `./scripts/health-check.sh` |
+| 可疑连接排查 | `./scripts/security-tools.sh run susconn scan --watch` |
+| 安全工具状态 | `./scripts/security-tools.sh status` |
 | 安全扫描 | `./scripts/security-scan.sh` |
 
 ## 架构
