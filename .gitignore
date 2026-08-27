@@ -60,6 +60,9 @@ Thumbs.db
 .vscode/
 .idea/
 
+# --- 本地规划文档（不对外同步）---
+docs/github-publish-setup.md
+
 # --- 临时文件 ---
 *.tmp
 *.bak
