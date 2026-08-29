@@ -9,19 +9,19 @@
 
 set -euo pipefail
 
-RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BLUE='\033[0;34m'; NC='\033[0m'
+#RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BLUE='\033[0;34m'; NC='\033[0m'
 
-log_info()    { echo -e "${BLUE}[INFO]${NC} $*"; }
-log_success() { echo -e "${GREEN}[OK]${NC} $*"; }
-log_warn()    { echo -e "${YELLOW}[WARN]${NC} $*"; }
-log_error()   { echo -e "${RED}[ERROR]${NC} $*" >&2; }
+#log_info()    { echo -e "${BLUE}[INFO]${NC} $*"; }
+#log_success() { echo -e "${GREEN}[OK]${NC} $*"; }
+#log_warn()    { echo -e "${YELLOW}[WARN]${NC} $*"; }
+#log_error()   { echo -e "${RED}[ERROR]${NC} $*" >&2; }
 
-SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 INVENTORY="$PROJECT_ROOT/inventory/local.yaml"
 
 source "$PROJECT_ROOT/scripts/lib/lib-yaml.sh"
 source "$PROJECT_ROOT/scripts/lib/lib-util.sh"
+source "$PROJECT_ROOT/scripts/lib/lib-common.sh"
 init_logging "$@"
 
 LIB_LOADED=true
@@ -110,7 +110,9 @@ check_services() {
             FAIL_COUNT=$((FAIL_COUNT + 1))
         fi
     done <<< "$services"
-    [[ "$active" -eq "$total" ]] && print_result "systemd 服务" "PASS" "${active}/${total} 活跃"
+    if [[ "$active" -eq "$total" ]]; then
+        print_result "systemd 服务" "PASS" "${active}/${total} 活跃"
+    fi
 }
 
 # --- 结果汇总 ---
@@ -118,6 +120,7 @@ check_services() {
 echo -e " 结果: ${GREEN}${PASS_COUNT} 通过${NC}, ${YELLOW}${WARN_COUNT} 警告${NC}, ${RED}${FAIL_COUNT} 异常${NC}"
 [[ "$QUIET" != true ]] && echo "========================================"
 
+LOG_SUMMARY="${PASS_COUNT}通过 ${WARN_COUNT}警告 ${FAIL_COUNT}异常"
 echo "健康检查结果: ${PASS_COUNT}通过 ${WARN_COUNT}警告 ${FAIL_COUNT}异常" | systemd-cat -t local-ops-health -p info 2>/dev/null || true
 
 [[ "$FAIL_COUNT" -gt 0 ]] && exit 1

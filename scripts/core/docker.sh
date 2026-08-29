@@ -9,19 +9,23 @@
 
 set -euo pipefail
 
-RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BLUE='\033[0;34m'; NC='\033[0m'
+#RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BLUE='\033[0;34m'; NC='\033[0m'
+#
+#log_info()    { echo -e "${BLUE}[INFO]${NC} $*"; }
+#log_success() { echo -e "${GREEN}[OK]${NC} $*"; }
+#log_warn()    { echo -e "${YELLOW}[WARN]${NC} $*"; }
+#log_error()   { echo -e "${RED}[ERROR]${NC} $*" >&2; }
 
-log_info()    { echo -e "${BLUE}[INFO]${NC} $*"; }
-log_success() { echo -e "${GREEN}[OK]${NC} $*"; }
-log_warn()    { echo -e "${YELLOW}[WARN]${NC} $*"; }
-log_error()   { echo -e "${RED}[ERROR]${NC} $*" >&2; }
-
-SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-INVENTORY="$PROJECT_ROOT/inventory/local.yaml"
+SCRIPT_DIR=""
+PROJECT_ROOT=""
+if [[ ! -d "/scripts" && -d "/local-ops/scripts" ]]; then
+  PROJECT_ROOT="/local-ops"
+fi
+INVENTORY="/inventory/local.yaml"
 
 source "$PROJECT_ROOT/scripts/lib/lib-yaml.sh"
 source "$PROJECT_ROOT/scripts/lib/lib-util.sh"
+source "$PROJECT_ROOT/scripts/lib/lib-common.sh"
 init_logging "$@"
 
 usage() {
@@ -88,6 +92,7 @@ cmd_up() {
     if [[ -n "$app" ]]; then
         log_info "启动 $app..."
         compose_cmd "$app" up -d
+        LOG_SUMMARY="up: ${app}"
         log_success "$app 已启动"
         return
     fi
@@ -100,6 +105,7 @@ cmd_up() {
             log_info "$name 已禁用，跳过"
         fi
     done < <(get_app_names)
+    LOG_SUMMARY="up: all"
 }
 
 # --- 子命令: down ---
@@ -108,6 +114,7 @@ cmd_down() {
     if [[ -n "$app" ]]; then
         log_info "停止 $app..."
         compose_cmd "$app" down
+        LOG_SUMMARY="down: ${app}"
         log_success "$app 已停止"
         return
     fi
@@ -116,6 +123,7 @@ cmd_down() {
         log_info "停止 $name..."
         compose_cmd "$name" down && log_success "$name 已停止" || log_warn "$name 停止失败"
     done < <(get_app_names)
+    LOG_SUMMARY="down: all"
 }
 
 # --- 子命令: ps ---
@@ -135,12 +143,13 @@ cmd_ps() {
         fi
         printf "  %-12s %-10s %-12s %s\n" "$name" "$running" "$enabled" "$ports"
     done < <(get_app_names)
+    LOG_SUMMARY="ps"
 }
 
 # --- 子命令: status ---
 cmd_status() {
     local app="${1:-}"
-    [[ -z "$app" ]] && { log_error "请指定应用名"; exit 1; }
+    [[ -z "$app" ]] && { LOG_SUMMARY="status: 缺少参数"; log_error "请指定应用名"; exit 1; }
     echo "应用: $app"
     echo "compose: $(get_compose_file "$app")/compose.yaml"
     echo "enabled: $(is_app_enabled "$app")"
@@ -148,12 +157,14 @@ cmd_status() {
     compose_cmd "$app" ps
     echo ""
     docker stats --no-stream "$app" 2>/dev/null || true
+    LOG_SUMMARY="status: ${app}"
 }
 
 # --- 子命令: logs ---
 cmd_logs() {
     local app="${1:-}"
-    [[ -z "$app" ]] && { log_error "请指定应用名"; exit 1; }
+    [[ -z "$app" ]] && { LOG_SUMMARY="logs: 缺少参数"; log_error "请指定应用名"; exit 1; }
+    LOG_SUMMARY="logs: ${app}"
     compose_cmd "$app" logs -f --tail 100
 }
 
@@ -164,6 +175,7 @@ cmd_renew() {
         log_info "更新 $app 镜像..."
         compose_cmd "$app" pull
         compose_cmd "$app" up -d
+        LOG_SUMMARY="renew: ${app}"
         log_success "$app 已更新"
         return
     fi
@@ -175,17 +187,19 @@ cmd_renew() {
             compose_cmd "$name" up -d && log_success "$name 已更新" || log_error "$name 更新失败"
         fi
     done < <(get_app_names)
+    LOG_SUMMARY="renew: all"
 }
 
 # --- 子命令: exec ---
 cmd_exec() {
     local app="${1:-}"
     shift 2>/dev/null || true
-    [[ -z "$app" ]] && { log_error "请指定应用名"; exit 1; }
-    [[ $# -eq 0 ]] && { log_error "请指定要执行的命令"; exit 1; }
+    [[ -z "$app" ]] && { LOG_SUMMARY="exec: 缺少参数"; log_error "请指定应用名"; exit 1; }
+    [[ $# -eq 0 ]] && { LOG_SUMMARY="exec: 缺少命令"; log_error "请指定要执行的命令"; exit 1; }
     local container
     container=$(docker ps --filter "name=^${app}$" --format '{{.Names}}' 2>/dev/null | head -1)
-    [[ -z "$container" ]] && { log_error "容器 $app 未运行"; exit 1; }
+    [[ -z "$container" ]] && { LOG_SUMMARY="exec: ${app} 未运行"; log_error "容器 $app 未运行"; exit 1; }
+    LOG_SUMMARY="exec: ${app} $*"
     log_info "在 $app 中执行: $*"
     docker exec -it "$container" "$@"
 }
@@ -219,6 +233,7 @@ cmd_prune() {
     log_info "清理构建缓存..."
     docker builder prune -f 2>/dev/null | grep -v "^$" || true
 
+    LOG_SUMMARY="prune: 完成"
     log_success "Docker 资源清理完成"
 }
 
@@ -238,6 +253,7 @@ cmd_top() {
             printf "  %-20s %8s %8s %10s %8s\n" "$name" "$cpu" "$mem" "$musage" "$net"
         done
     fi
+    LOG_SUMMARY="top: ${app_filter:-all}"
 }
 
 # --- 参数解析 ---

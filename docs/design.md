@@ -47,3 +47,40 @@
 - Docker compose 端口绑定优先用 127.0.0.1
 - 安全扫描检测弱密码、暴露端口、EOL 软件
 - 敏感文件权限检查
+
+---
+
+## 4. 最新优化记录
+
+### 统一日志库 (lib-common)
+
+- 新增 `scripts/lib/lib-common.sh`，提供统一的彩色日志函数（`log_info`、`log_success`、`log_warn`、`log_error`）、结构化日志 `log_struct` 与全局错误捕获 `error_trap`。
+- 所有入口脚本（`docker-apps.sh`、`health-check.sh`、`security-scan.sh`、`pkg.sh` 等）已改为 `source "$PROJECT_ROOT/scripts/lib/lib-common.sh"`，不再自行重复定义日志。
+
+### 项目根路径修正
+
+- 为兼容工作区根目录与项目子目录结构（本仓库位于 `LOCALOPS_ROOT`），在每个脚本中加入以下代码块（示例）：
+
+```bash
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+# Adjust for workspace layout where the project resides in a subdirectory
+if [[ ! -d "$PROJECT_ROOT/scripts" && -d "$PROJECT_ROOT/local-ops/scripts" ]]; then
+  PROJECT_ROOT="$PROJECT_ROOT/local-ops"
+fi
+INVENTORY="$PROJECT_ROOT/inventory/local.yaml"
+```
+
+### CI / 自动化流水线
+
+- 新增 GitHub Actions 工作流 `.github/workflows/ci.yml`，实现：
+  - 使用 ShellCheck 对所有 Bash 脚本进行 lint；
+  - 使用 Bats 运行项目自带的 `tests/run-tests.sh`；
+  - 使用 Trivy 对 `docker/*/compose.yaml` 中声明的镜像执行 HIGH/CRITICAL 级别的 CVE 扫描；
+  - 自动上传检测报告（`shellcheck.txt`、`bats-*.xml`、`trivy-*.txt`）。
+
+### 安全扫描增强
+
+- 在 `scripts/security-scan.sh` 中加入 `scan_image_vulns` 函数，使用 `trivy` 对运行中的 Docker 镜像进行高危 / 致命漏洞扫描，并通过 `log_struct "local-ops-vuln"` 输出结构化审计日志。
+
+（其余原有章节如核心流程、模块划分、数据流、错误处理与日志等保持不变。）

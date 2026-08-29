@@ -11,8 +11,7 @@
 check_failed_logins() {
     local failed_count=0
     if command -v lastb &>/dev/null; then
-        failed_count=$(sudo lastb 2>/dev/null | grep -c "^" || echo 0)
-        # 减去 header+footer 行
+        failed_count=$(sudo lastb 2>/dev/null | grep -c "^" || true)
         failed_count=$((failed_count - 2))
         [[ "$failed_count" -lt 0 ]] && failed_count=0
     fi

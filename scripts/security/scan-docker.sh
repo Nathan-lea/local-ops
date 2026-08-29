@@ -34,7 +34,9 @@ check_docker_port_exposure() {
         done <<< "$host_ports"
     done < <(docker ps --format '{{.Names}}' 2>/dev/null)
 
-    [[ "$found_issue" == false ]] && print_result "Docker 端口暴露" "PASS" "无 0.0.0.0 绑定"
+    if [[ "$found_issue" == false ]]; then
+        print_result "Docker 端口暴露" "PASS" "无 0.0.0.0 绑定"
+    fi
 }
 
 # 检查 Docker 守护进程配置

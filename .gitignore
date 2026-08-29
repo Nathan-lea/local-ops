@@ -67,3 +67,18 @@ docs/github-publish-setup.md
 *.tmp
 *.bak
 *.log
+
+# --- 本地操作日志（仅保留 TEMPLATE.md）---
+ops-log/2026-*.md
+
+# --- 本地/临时/工具产物 ---
+session-*.md
+tmp_*.txt
+docs/test.txt
+graphify-out/
+.opencode/
+package-lock.json
+package.json
+
+# --- 本地临时符号链接 ---
+scripts/scripts

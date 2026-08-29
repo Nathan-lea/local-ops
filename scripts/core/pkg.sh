@@ -16,8 +16,7 @@ log_success() { echo -e "${GREEN}[OK]${NC} $*"; }
 log_warn()    { echo -e "${YELLOW}[WARN]${NC} $*"; }
 log_error()   { echo -e "${RED}[ERROR]${NC} $*" >&2; }
 
-SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 INVENTORY="$PROJECT_ROOT/inventory/local.yaml"
 
 source "$PROJECT_ROOT/scripts/lib/lib-yaml.sh"
@@ -76,6 +75,7 @@ d['packages'] = {'pacman': sorted([p for p in official if p]), 'aur': sorted([p 
 d['updated_at'] = '$(date +%Y-%m-%d)'
 with open('$INVENTORY', 'w') as f: yaml.dump(d, f, default_flow_style=False, allow_unicode=True, sort_keys=False)
 "
+    LOG_SUMMARY="bootstrap: ${official_count} pac + ${aur_count} aur"
     log_success "inventory 已更新: ${official_count} pacman + ${aur_count} AUR"
     log_warn "请审阅 inventory/local.yaml 中的包列表"
 }
@@ -97,7 +97,7 @@ cmd_list() {
     aur_xtra=$(comm -13 <(echo "$declared_aur") <(echo "$installed_aur") | wc -l)
 
     local orphan
-    orphan=$(pacman -Qdt 2>/dev/null | wc -l)
+    orphan=$(pacman -Qdt 2>/dev/null | wc -l) || orphan=0
 
     echo ""
     echo "包管理状态概览:"
@@ -109,6 +109,7 @@ cmd_list() {
     echo ""
     echo "  孤立包: ${orphan} 个"
     echo ""
+    LOG_SUMMARY="list: ${pac_decl}decl/${pac_ins}ins pac, ${aur_decl}decl/${aur_ins}ins aur, ${orphan} orphans"
 }
 
 # --- 子命令: diff ---
@@ -131,10 +132,13 @@ cmd_diff() {
         [[ -n "$to_remove_aur" ]] && { echo -e "  ${RED}[删除]${NC} AUR:"; echo "$to_remove_aur" | sed 's/^/    /'; }
     fi
 
-    local ic rc
-    ic=$(( $(echo "$to_install_pac" | grep -c . || echo 0) + $(echo "$to_install_aur" | grep -c . || echo 0) ))
-    rc=$(( $(echo "$to_remove_pac" | grep -c . || echo 0) + $(echo "$to_remove_aur" | grep -c . || echo 0) ))
+    local ic=0 rc=0
+    [[ -z "$to_install_pac" ]] || ic=$(( ic + $(echo "$to_install_pac" | wc -l | tr -d '[:space:]') ))
+    [[ -z "$to_install_aur" ]] || ic=$(( ic + $(echo "$to_install_aur" | wc -l | tr -d '[:space:]') ))
+    [[ -z "$to_remove_pac" ]] || rc=$(( rc + $(echo "$to_remove_pac" | wc -l | tr -d '[:space:]') ))
+    [[ -z "$to_remove_aur" ]] || rc=$(( rc + $(echo "$to_remove_aur" | wc -l | tr -d '[:space:]') ))
     echo ""; echo "  需安装: ${ic} 个包"
+    LOG_SUMMARY="diff: +${ic} -${rc}"
     [[ "$PRUNE" == true ]] && echo "  需删除: ${rc} 个包" || echo "  多余包: ${rc} 个 (使用 --prune 删除)"
     echo ""
 }
@@ -178,27 +182,40 @@ cmd_sync() {
             echo "$to_remove" | sed 's/^/  /'; echo ""
             if [[ "$SKIP_CONFIRM" != true ]]; then
                 read -rp "确认删除这些包？[y/N] " answer
-                [[ "$answer" != "y" && "$answer" != "Y" ]] && { log_info "跳过删除"; return; }
+                [[ "$answer" != "y" && "$answer" != "Y" ]] && { LOG_SUMMARY="sync: installed, 跳过删除"; log_info "跳过删除"; return; }
             fi
             echo "$to_remove" | xargs sudo pacman -Rns --noconfirm
             log_success "多余包已删除"
         fi
     fi
 
-    [[ -z "$to_install_pac" && -z "$to_install_aur" ]] && log_success "所有声明的包已安装"
+    local ipac iaur
+    ipac=$(echo "$to_install_pac" | grep -c . || echo 0)
+    iaur=$(echo "$to_install_aur" | grep -c . || echo 0)
+    LOG_SUMMARY="sync: installed ${ipac} pac + ${iaur} aur"
+    [[ "$ipac" -eq 0 && "$iaur" -eq 0 ]] && log_success "所有声明的包已安装"
 }
 
 # --- 子命令: update ---
 cmd_update() {
+    local UPDATE_FAILED=false
+
     log_info "更新官方仓库..."
-    sudo pacman -Syu --noconfirm
+    sudo pacman -Syu --noconfirm || UPDATE_FAILED=true
     log_success "官方仓库更新完成"
+
     log_info "更新 AUR..."
-    yay -Syu --noconfirm
+    yay -Syu --noconfirm || UPDATE_FAILED=true
     log_success "AUR 更新完成"
 
     local orphan
-    orphan=$(pacman -Qdt 2>/dev/null | wc -l || echo 0)
+    orphan=$(pacman -Qdt 2>/dev/null | wc -l) || orphan=0
+    if [[ "$UPDATE_FAILED" == "true" ]]; then
+        LOG_SUMMARY="update: 部分失败 (查看上方错误)"
+        log_warn "更新过程中有包安装失败，请检查输出"
+    else
+        LOG_SUMMARY="update: 完成, ${orphan} orphans"
+    fi
     [[ "$orphan" -gt 0 ]] && log_warn "${orphan} 个孤立包: pkg.sh orphans"
     log_success "全系统更新完成"
 }
@@ -224,13 +241,14 @@ cmd_cache() {
 
     echo ""
     if [[ "$PRUNE" != true ]]; then
+        LOG_SUMMARY="cache: 仅查看"
         log_info "使用 --prune 清理所有缓存"
         return
     fi
 
     if [[ "$SKIP_CONFIRM" != true ]]; then
         read -rp "确认清理包缓存？[y/N] " yn
-        [[ "$yn" != "y" && "$yn" != "Y" ]] && { log_info "跳过清理"; return; }
+        [[ "$yn" != "y" && "$yn" != "Y" ]] && { LOG_SUMMARY="cache: 跳过清理"; log_info "跳过清理"; return; }
     fi
 
     log_info "清理 pacman 缓存 (保留最近 3 个版本)..."
@@ -243,6 +261,7 @@ cmd_cache() {
 
     local new_size
     new_size=$(sudo du -sh /var/cache/pacman/pkg/ 2>/dev/null | awk '{print $1}' || echo "?")
+    LOG_SUMMARY="cache: ${new_size} after prune"
     log_info "Pacman 缓存现在: ${new_size}"
 }
 
@@ -255,6 +274,7 @@ cmd_orphans() {
 
     echo ""
     if [[ "$count" -eq 0 ]]; then
+        LOG_SUMMARY="orphans: 0"
         log_success "无孤立包"
         return
     fi
@@ -265,6 +285,7 @@ cmd_orphans() {
     log_info "孤立包通常是依赖残留，安全删除"
 
     if [[ "$PRUNE" != true ]]; then
+        LOG_SUMMARY="orphans: ${count} (使用 --prune 删除)"
         log_info "使用 --prune 删除所有孤立包"
         return
     fi
@@ -276,7 +297,8 @@ cmd_orphans() {
 
     echo "$orphans" | xargs sudo pacman -Rns --noconfirm
     local remaining
-    remaining=$(pacman -Qdt 2>/dev/null | wc -l || echo 0)
+    remaining=$(pacman -Qdt 2>/dev/null | wc -l) || remaining=0
+    LOG_SUMMARY="orphans: removed ${count}, ${remaining} remaining"
     [[ "$remaining" -gt 0 ]] && log_warn "剩余 ${remaining} 个孤立包（可能被多个包依赖）" || log_success "所有孤立包已删除"
 }
 

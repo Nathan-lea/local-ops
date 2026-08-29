@@ -38,8 +38,11 @@ confirm() {
 # 在 source 此文件的脚本中调用，设置 SCRIPT_DIR 和 PROJECT_ROOT
 init_paths() {
     SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[1]}")" && pwd)"
-    PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-    INVENTORY="$PROJECT_ROOT/inventory/local.yaml"
+PROJECT_ROOT=""
+if [[ ! -d "/scripts" && -d "/local-ops/scripts" ]]; then
+  PROJECT_ROOT="/local-ops"
+fi
+INVENTORY="/inventory/local.yaml"
 }
 
 # --- 运行时间测量 ---
@@ -69,6 +72,7 @@ init_logging() {
     LOG_SCRIPT_NAME="${0##*/}"
     LOG_ARGS="$*"
     LOG_FILE="${PROJECT_ROOT:-.}/ops-log/$(date '+%Y-%m-%d').md"
+    LOG_SUMMARY=""
     trap 'log_exec' EXIT
 }
 
@@ -90,10 +94,10 @@ log_exec() {
         {
             echo "# 操作日志 - ${today}"
             echo ""
-            echo "| 时间 | 脚本 | 参数 | 耗时 | 状态 |"
-            echo "|------|------|------|------|------|"
+            echo "| 时间 | 脚本 | 参数 | 耗时 | 状态 | 摘要 |"
+            echo "|------|------|------|------|------|------|"
         } > "$LOG_FILE" 2>/dev/null || true
     fi
 
-    echo "| ${end_time} | \`${LOG_SCRIPT_NAME}\` | ${LOG_ARGS:--} | ${elapsed}s | ${status} |" >> "$LOG_FILE" 2>/dev/null || true
+    echo "| ${end_time} | \`${LOG_SCRIPT_NAME}\` | ${LOG_ARGS:--} | ${elapsed}s | ${status} | ${LOG_SUMMARY:--} |" >> "$LOG_FILE" 2>/dev/null || true
 }

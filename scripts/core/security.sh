@@ -9,19 +9,19 @@
 
 set -euo pipefail
 
-RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BLUE='\033[0;34m'; NC='\033[0m'
+#RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BLUE='\033[0;34m'; NC='\033[0m'
 
-log_info()    { echo -e "${BLUE}[INFO]${NC} $*"; }
-log_success() { echo -e "${GREEN}[OK]${NC} $*"; }
-log_warn()    { echo -e "${YELLOW}[WARN]${NC} $*"; }
-log_error()   { echo -e "${RED}[ERROR]${NC} $*" >&2; }
+#log_info()    { echo -e "${BLUE}[INFO]${NC} $*"; }
+#log_success() { echo -e "${GREEN}[OK]${NC} $*"; }
+#log_warn()    { echo -e "${YELLOW}[WARN]${NC} $*"; }
+#log_error()   { echo -e "${RED}[ERROR]${NC} $*" >&2; }
 
-SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 INVENTORY="$PROJECT_ROOT/inventory/local.yaml"
 
 source "$PROJECT_ROOT/scripts/lib/lib-yaml.sh"
 source "$PROJECT_ROOT/scripts/lib/lib-util.sh"
+source "$PROJECT_ROOT/scripts/lib/lib-common.sh"
 init_logging "$@"
 
 LIB_LOADED=true
@@ -76,7 +76,9 @@ d = yaml.safe_load(open('$INVENTORY'))
 for item in d.get('security', {}).get('sensitive_paths', []):
     print(f\"{item['path']} {item['expected_mode']}\")
 " 2>/dev/null)
-    [[ "$found_issue" == false ]] && print_result "敏感文件权限" "PASS" "所有文件权限正确"
+    if [[ "$found_issue" == false ]]; then
+        print_result "敏感文件权限" "PASS" "所有文件权限正确"
+    fi
 }
 
 check_eol_software() {
@@ -94,7 +96,9 @@ check_eol_software() {
                 found_issue=true ;;
         esac
     done < <(docker ps --format '{{.Names}}' 2>/dev/null)
-    [[ "$found_issue" == false ]] && print_result "EOL 软件" "PASS" "无过期软件版本"
+    if [[ "$found_issue" == false ]]; then
+        print_result "EOL 软件" "PASS" "无过期软件版本"
+    fi
 }
 
 # --- 主流程 ---
@@ -105,29 +109,30 @@ echo "========================================"
 echo ""
 
 # 防火墙与端口
-check_firewall_status
-check_listening_ports
-check_docker_port_exposure
+check_firewall_status || true
+check_listening_ports || true
+check_docker_port_exposure || true
 
 # 漏洞与权限
-check_vulnerabilities
-check_file_permissions
-check_eol_software
+check_vulnerabilities || true
+check_file_permissions || true
+check_eol_software || true
 
 # Docker 安全
-check_docker_daemon
+check_docker_daemon || true
 
 # 审计
-check_failed_logins
-check_current_sessions
-check_sudo_logs
-check_empty_passwords
+check_failed_logins || true
+check_current_sessions || true
+check_sudo_logs || true
+check_empty_passwords || true
 
 echo ""
 echo "========================================"
 echo -e " 结果: ${GREEN}${PASS_COUNT} 通过${NC}, ${YELLOW}${WARN_COUNT} 警告${NC}, ${RED}${CRITICAL_COUNT} 严重${NC}, ${BLUE}${INFO_COUNT} 信息${NC}"
 echo "========================================"
 
+LOG_SUMMARY="${PASS_COUNT}通过 ${WARN_COUNT}警告 ${CRITICAL_COUNT}严重 ${INFO_COUNT}信息"
 echo "安全扫描结果: ${PASS_COUNT}通过 ${WARN_COUNT}警告 ${CRITICAL_COUNT}严重 ${INFO_COUNT}信息" | systemd-cat -t local-ops-security -p info 2>/dev/null || true
 
 [[ "$CRITICAL_COUNT" -gt 0 ]] && exit 1

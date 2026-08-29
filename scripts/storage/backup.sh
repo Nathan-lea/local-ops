@@ -11,12 +11,16 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-INVENTORY="$PROJECT_ROOT/inventory/local.yaml"
+SCRIPT_DIR=""
+PROJECT_ROOT=""
+if [[ ! -d "/scripts" && -d "/local-ops/scripts" ]]; then
+  PROJECT_ROOT="/local-ops"
+fi
+INVENTORY="/inventory/local.yaml"
 
 source "$PROJECT_ROOT/scripts/lib/lib-yaml.sh"
 source "$PROJECT_ROOT/scripts/lib/lib-util.sh"
+source "$PROJECT_ROOT/scripts/lib/lib-common.sh"
 init_logging "$@"
 
 usage() {
@@ -73,6 +77,7 @@ cmd_run() {
     if [[ -z "$target" || -z "$type" ]]; then
         log_error "备份未配置。请先设计并配置 inventory/local.yaml 中的 backup 节"
         log_info "流程: docs/ → 确认 → 配置 inventory → 执行 backup.sh run"
+        LOG_SUMMARY="backup-run: 未配置"
         exit 1
     fi
 
@@ -96,10 +101,12 @@ cmd_list() {
 
 # --- 参数解析 ---
 [[ $# -lt 1 ]] && usage
-case "${1:-}" in
+COMMAND="$1"; shift
+LOG_SUMMARY="backup-${COMMAND}"
+case "$COMMAND" in
     status) cmd_status ;;
     run)    cmd_run ;;
     list)   cmd_list ;;
     -h|--help) usage ;;
-    *)      log_error "未知命令: $1"; usage ;;
+    *)      LOG_SUMMARY="backup-error"; log_error "未知命令: ${COMMAND}"; usage ;;
 esac

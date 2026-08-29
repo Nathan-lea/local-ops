@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  lint-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck python3-pip curl
+          pip3 install pyyaml
+          # Install trivy (CVE scanner)
+          curl -sSL https://github.com/aquasecurity/trivy/releases/latest/download/trivy_0.44.0_Linux-64bit.tar.gz | tar -xz -C /tmp
+          sudo mv /tmp/trivy /usr/local/bin/
+
+      - name: ShellCheck lint
+        run: shellcheck \$(git ls-files '*.sh')
+
+      - name: Run Bats tests
+        run: bash tests/run-tests.sh
+
+      - name: Trivy scan Docker images
+        run: |
+          for f in docker/*/compose.yaml; do
+            images=$(yq e '.services[].image' $f 2>/dev/null || true)
+            for img in $images; do
+              echo "Scanning $img"
+              trivy image --quiet --severity HIGH,CRITICAL $img || true
+            done
+          done
+
+      - name: Upload CI artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-report
+          path: |
+            **/shellcheck.txt
+            **/bats-*.xml
+            **/trivy-*.txt

@@ -50,5 +50,7 @@ check_listening_ports() {
         fi
     done < <(ss -tlnp 2>/dev/null | tail -n +2)
 
-    [[ "$found_issue" == false ]] && print_result "监听地址" "PASS" "无非预期全局监听"
+    if [[ "$found_issue" == false ]]; then
+        print_result "监听地址" "PASS" "无非预期全局监听"
+    fi
 }

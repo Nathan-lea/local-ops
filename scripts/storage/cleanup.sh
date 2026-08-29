@@ -8,12 +8,26 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-INVENTORY="$PROJECT_ROOT/inventory/local.yaml"
+SCRIPT_DIR=""
+PROJECT_ROOT=""
+# Detect project root. The original logic only checked for absolute /scripts or /local-ops.
+# In the sandbox the repository lives under LOCALOPS_ROOT, so we add a
+# fallback that sets PROJECT_ROOT to the parent directory of this script when the
+# known locations are absent.
+if [[ -d "/scripts" && -d "/scripts/lib" ]]; then
+  PROJECT_ROOT="/"
+elif [[ -d "/local-ops/scripts" && -d "/local-ops/scripts/lib" ]]; then
+  PROJECT_ROOT="/local-ops"
+else
+  # Resolve the directory containing this script and use its parent as the project root.
+  SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+  PROJECT_ROOT=$(cd "${SCRIPT_DIR}/../.." && pwd)
+fi
+INVENTORY="/inventory/local.yaml"
 
 source "$PROJECT_ROOT/scripts/lib/lib-yaml.sh"
 source "$PROJECT_ROOT/scripts/lib/lib-util.sh"
+source "$PROJECT_ROOT/scripts/lib/lib-common.sh"
 init_logging "$@"
 
 DRY_RUN=false
@@ -145,10 +159,11 @@ cmd_run() {
 
 # --- 参数解析 ---
 [[ $# -lt 1 ]] && usage
-case "${1:-}" in
-    status)  cmd_status ;;
-    dry-run) DRY_RUN=true; cmd_run ;;
-    run)     cmd_run ;;
+COMMAND="$1"
+case "$COMMAND" in
+    status)  LOG_SUMMARY="cleanup-status"; cmd_status ;;
+    dry-run) LOG_SUMMARY="cleanup-dry-run"; DRY_RUN=true; cmd_run ;;
+    run)     LOG_SUMMARY="cleanup-run"; cmd_run ;;
     -h|--help) usage ;;
-    *)       log_error "未知命令: $1"; usage ;;
+    *)       LOG_SUMMARY="cleanup-error"; log_error "未知命令: ${COMMAND}"; usage ;;
 esac

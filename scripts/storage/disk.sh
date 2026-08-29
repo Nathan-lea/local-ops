@@ -8,12 +8,16 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-INVENTORY="$PROJECT_ROOT/inventory/local.yaml"
+SCRIPT_DIR=""
+PROJECT_ROOT=""
+if [[ ! -d "/scripts" && -d "/local-ops/scripts" ]]; then
+  PROJECT_ROOT="/local-ops"
+fi
+INVENTORY="/inventory/local.yaml"
 
 source "$PROJECT_ROOT/scripts/lib/lib-yaml.sh"
 source "$PROJECT_ROOT/scripts/lib/lib-util.sh"
+source "$PROJECT_ROOT/scripts/lib/lib-common.sh"
 init_logging "$@"
 
 usage() {
@@ -47,12 +51,13 @@ cmd_info() {
 cmd_smart() {
     if ! command -v smartctl &>/dev/null; then
         log_error "smartctl 未安装 (sudo pacman -S smartmontools)"
+        LOG_SUMMARY="disk-smart: 缺少 smartctl"
         exit 1
     fi
 
     local disks
     disks=$(lsblk -ndo NAME,TYPE 2>/dev/null | awk '$2=="disk" {print "/dev/"$1}')
-    [[ -z "$disks" ]] && { log_error "未发现磁盘"; exit 1; }
+    [[ -z "$disks" ]] && { LOG_SUMMARY="disk-smart: 无磁盘"; log_error "未发现磁盘"; exit 1; }
 
     while read -r disk; do
         [[ -z "$disk" ]] && continue
@@ -79,10 +84,12 @@ cmd_ls() {
 
 # --- 参数解析 ---
 [[ $# -lt 1 ]] && usage
-case "${1:-}" in
+COMMAND="${1:-}"; [[ $# -gt 0 ]] && shift
+LOG_SUMMARY="disk-${COMMAND}"
+case "${COMMAND}" in
     info)  cmd_info ;;
     smart) cmd_smart ;;
     ls)    cmd_ls ;;
     -h|--help) usage ;;
-    *)     log_error "未知命令: $1"; usage ;;
+    *)     log_error "未知命令: ${COMMAND}"; usage ;;
 esac
