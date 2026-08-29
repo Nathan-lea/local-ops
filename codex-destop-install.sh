@@ -70,9 +70,15 @@
   DESKTOP_FILE="/usr/share/applications/codex-desktop.desktop"
   echo "创建桌面条目 $DESKTOP_FILE ..."
   sudo tee "$DESKTOP_FILE" > /dev/null <<'EOF'
-  [Desktop Entry]
-  Name=Codex Desktop
-  Comment=AI coding assistant (Electron)
+[Desktop Entry]
+Name=Codex Desktop
+Comment=AI coding assistant (Electron)
+Exec=/opt/codex-desktop/codex-desktop
+Icon=/opt/codex-desktop/resources/app/icon.png
+Terminal=false
+Type=Application
+Categories=Development;
+EOF
 
   # 给图标文件设置合适权限（确保桌面环境能读取）
   sudo chmod +r /opt/codex-desktop/resources/app/icon.png
@@ -94,5 +100,6 @@
   echo "若想更新到新版本，只需要再次运行本脚本（它会自动替换 /opt/codex-desktop）。"
 
   # 清理临时目录
+  cd /
   rm -rf "$TMPDIR"
 
