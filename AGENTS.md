@@ -43,7 +43,7 @@ fi
 
 ## 架构
 
-- **唯一真相源**：`inventory/local.yaml` — 所有脚本读取此文件确定期望状态。编辑它，然后运行对应脚本。
+- **唯一真相源**：`inventory/local.yaml` — 所有脚本读取此文件确定期望状态。该文件已被 `.gitignore` 忽略，**仅留本机、不进入任何远程仓库**；请以 `inventory/local.yaml.example` 为模板复制生成：`cp inventory/local.yaml.example inventory/local.yaml`，再按本机环境修改。
 - **无构建/测试/lint 系统** — 纯 Bash 脚本，无 package.json、Makefile 或 Python 项目。直接运行脚本。
 - **YAML 解析**：`scripts/lib/lib-yaml.sh` 使用 **Python 3** 的 `yaml` 模块（非 `yq`）。所有脚本通过 `source` 引入此库。
 - **容器名匹配**：`docker-apps.sh` 按精确名称匹配（`^name$` 正则）。Compose 的 `container_name:` 必须与 inventory 的 `name:` 一致。
