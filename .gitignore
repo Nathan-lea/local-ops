@@ -82,3 +82,6 @@ package.json
 
 # --- 本地临时符号链接 ---
 scripts/scripts
+
+# --- 本地真实清单(不进任何远程,仅留本机) ---
+inventory/local.yaml

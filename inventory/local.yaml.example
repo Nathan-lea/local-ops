@@ -1,0 +1,131 @@
+# ============================================================
+# local-ops 配置清单（示例模板）
+#
+# 这是一份脱敏的示例，用于展示 inventory 的结构。
+# 请勿直接在本机使用本文件作为真相源。
+#
+# 使用方法：
+#   1) 复制为本地真实清单：cp inventory/local.yaml.example inventory/local.yaml
+#   2) 按你的实际环境修改下方占位值
+#   3) inventory/local.yaml 已被 .gitignore 忽略，不会进入任何远程仓库
+# ============================================================
+
+# --- 基本信息 ---
+hostname: <your-hostname>
+platform: <distro>          # 例如 endeavouros / arch / ubuntu
+role: workstation
+owner: <owner>
+
+# --- 系统 ---
+os: <os-name>
+kernel: <kernel-version>
+arch: x86_64
+
+# --- 硬件 ---
+hardware:
+  cpu: x86_64
+  memory_gb: 16
+  swap: none
+
+# --- 用户 ---
+users:
+  - name: <owner>
+    groups: [wheel, docker]
+
+# --- 包管理 ---
+# 仅示例：列出你实际需要的包。脚本会根据此清单同步系统。
+packages:
+  pacman:
+    - base
+    - base-devel
+    - docker
+    - git
+    # ... 在此追加你自己的包
+  aur:
+    - yay
+    # ... 在此追加你自己的 AUR 包
+
+# --- Docker 应用 ---
+docker_apps:
+  - name: mysql
+    enabled: true
+    description: "MySQL 数据库"
+    compose_dir: docker/mysql
+  # - name: n8n
+  #   enabled: false
+  #   description: "n8n 工作流自动化"
+  #   compose_dir: docker/n8n
+
+# --- 关键 systemd 服务 ---
+critical_services:
+  - docker.service
+  - firewalld.service
+  - NetworkManager.service
+
+# --- 健康检查阈值 ---
+health_check:
+  disk_warning_percent: 85
+  disk_critical_percent: 95
+  memory_warning_percent: 85
+  memory_critical_percent: 95
+  max_orphan_packages: 20
+
+# --- 安全检查配置 ---
+security:
+  firewall: firewalld
+  sensitive_paths:
+    - path: ~/.ssh
+      expected_mode: "700"
+    - path: ~/.ssh/config
+      expected_mode: "600"
+
+# --- 存储配置（预留）---
+storage:
+  swap:
+    size: 0
+    priority: 0
+  cleanup:
+    pacman_cache: true
+    journald_max_use: 500M
+    max_old_kernels: 2
+
+# --- 备份配置（预留）---
+backup:
+  paths: []
+  schedule: ""
+  retention: ""
+  target: ""
+  type: ""
+
+# --- 网络配置（预留）---
+network:
+  firewall:
+    zones: []
+    rules: []
+
+# --- 内核配置（预留）---
+kernel:
+  sysctl: {}
+  modules:
+    load: []
+    blacklist: []
+  boot_params: ""
+
+# --- 性能监控（预留）---
+monitoring:
+  cpu_temp_warn: 80
+  cpu_temp_critical: 95
+
+# --- 本地安全工具 ---
+local_tools:
+  - name: susconn
+    description: "可疑连接排查/取证/隔离工具集"
+    path: susconn
+    scripts: [scan.sh, forensics.sh, isolate.sh, handle.sh, lib.sh]
+    requires_root: [forensics.sh, isolate.sh, handle.sh]
+    dependencies: [iproute2, tcpdump, lsof, iptables]
+    shellcheck: true
+
+# --- 元数据 ---
+created_at: <YYYY-MM-DD>
+updated_at: <YYYY-MM-DD>
