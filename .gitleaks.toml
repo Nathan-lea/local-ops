@@ -1,0 +1,19 @@
+title = "local-ops gitleaks config"
+
+# 通用密钥检测规则（启用 gitleaks 内置规则集）
+[extend]
+useDefault = true
+
+# 允许清单：本仓库的占位/模板内容不误报
+[allowlist]
+description = "允许项：通用占位符与模板示例"
+paths = [
+  '''ops-log/TEMPLATE.md''',
+  '''docs/TEMPLATE.md''',
+  '''sop/TEMPLATE.md''',
+  '''\.env\.example$''',
+]
+regexes = [
+  '''local-ops@users\.noreply\.github\.com''',
+  '''LOCALOPS_ROOT''',
+]

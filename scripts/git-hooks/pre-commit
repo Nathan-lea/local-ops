@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# local-ops 预提交钩子：防止密钥/敏感内容被提交
+set -euo pipefail
+
+# 若已安装 gitleaks，使用其做权威检测
+if command -v gitleaks >/dev/null 2>&1; then
+  if ! gitleaks protect --staged --redact --config .gitleaks.toml; then
+    echo "❌ gitleaks 检测到疑似密钥，已阻止提交。请检查上述文件。" >&2
+    exit 1
+  fi
+  exit 0
+fi
+
+# 回退：基于常见模式扫描暂存内容
+echo "⚠️  未检测到 gitleaks，使用内置正则做基础扫描（建议安装 gitleaks）" >&2
+
+# 跳过的文件（扫描器自身 / 配置 / 模板 / 示例）
+is_skippable() {
+  case "$1" in
+    .git/hooks/*|scripts/git-hooks/*|.gitleaks.toml) return 0 ;;
+  esac
+  case "$(basename "$1")" in
+    *TEMPLATE*.md|*.env.example) return 0 ;;
+  esac
+  return 1
+}
+
+PATTERNS=(
+  'password\s*='
+  'passwd\s*='
+  'secret\s*='
+  'api[_-]?key\s*='
+  'access[_-]?token\s*='
+  'private[_-]?key'
+  'BEGIN [A-Z ]*PRIVATE KEY'
+  'AWS_SECRET_ACCESS_KEY'
+  'ghp_[0-9A-Za-z]{36}'
+  '-----BEGIN .*PRIVATE KEY-----'
+)
+
+rc=0
+while IFS= read -r f; do
+  [ -z "$f" ] && continue
+  is_skippable "$f" && continue
+  for p in "${PATTERNS[@]}"; do
+    if git show ":$f" 2>/dev/null | grep -Eqi -e "$p"; then
+      echo "❌ 疑似敏感内容匹配 '$p' 于文件: $f" >&2
+      rc=1
+    fi
+  done
+done < <(git diff --cached --name-only --diff-filter=ACM)
+
+# 不允许提交真实密钥/凭证类文件（.env.example 除外）
+while IFS= read -r f; do
+  [ -z "$f" ] && continue
+  base=$(basename "$f")
+  case "$base" in
+    .env|.env.*)
+      [ "$base" = ".env.example" ] && continue
+      echo "❌ 禁止提交密钥/凭证类文件: $f" >&2
+      rc=1
+      ;;
+    *.key|*.pem|*.p12|*.pfx|id_rsa*|id_ed25519*|id_ecdsa*|credentials|credentials.*)
+      echo "❌ 禁止提交密钥/凭证类文件: $f" >&2
+      rc=1
+      ;;
+  esac
+done < <(git diff --cached --name-only --diff-filter=ACM)
+
+if [ "$rc" -ne 0 ]; then
+  echo "提交被预提交钩子阻止。如确属误报，可用 'git commit --no-verify' 跳过（不推荐）。" >&2
+fi
+exit "$rc"
