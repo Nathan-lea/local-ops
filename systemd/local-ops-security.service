@@ -5,8 +5,8 @@ After=network.target docker.service
 [Service]
 Type=oneshot
 User=owner
-WorkingDirectory=LOCALOPS_ROOT
-ExecStart=LOCALOPS_ROOT/scripts/security-scan.sh
+WorkingDirectory=%h/local-ops
+ExecStart=%h/local-ops/scripts/security-scan.sh
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=local-ops-security

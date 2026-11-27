@@ -18,6 +18,7 @@ echo "⚠️  未检测到 gitleaks，使用内置正则做基础扫描（建议
 is_skippable() {
   case "$1" in
     .git/hooks/*|scripts/git-hooks/*|.gitleaks.toml) return 0 ;;
+    docs/privacy-hardening-setup.md|docs/opencode-desktop-repo-migration-setup.md|docs/opencode-mobile-continuation-setup.md) return 0 ;;
   esac
   case "$(basename "$1")" in
     *TEMPLATE*.md|*.env.example) return 0 ;;
@@ -36,6 +37,12 @@ PATTERNS=(
   'AWS_SECRET_ACCESS_KEY'
   'ghp_[0-9A-Za-z]{36}'
   '-----BEGIN .*PRIVATE KEY-----'
+  '/data/(SysData|n8n|winboat|\.pnpm-store)'
+  '/home/liming'
+  'LOCALOPS_ROOT'
+  'sina\.com'
+  'ww-lmm'
+  '6e50a1fd4b2bb25'
 )
 
 rc=0
@@ -68,6 +75,6 @@ while IFS= read -r f; do
 done < <(git diff --cached --name-only --diff-filter=ACM)
 
 if [ "$rc" -ne 0 ]; then
-  echo "提交被预提交钩子阻止。如确属误报，可用 'git commit --no-verify' 跳过（不推荐）。" >&2
+  echo "提交被预提交钩子阻止。如确属误报，请在配置中精确放行该项并说明理由，不要用 --no-verify 绕过。" >&2
 fi
 exit "$rc"

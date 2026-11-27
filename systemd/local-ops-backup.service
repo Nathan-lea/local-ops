@@ -5,8 +5,8 @@ After=network.target
 [Service]
 Type=oneshot
 User=owner
-WorkingDirectory=LOCALOPS_ROOT
-ExecStart=LOCALOPS_ROOT/scripts/storage/backup.sh run
+WorkingDirectory=%h/local-ops
+ExecStart=%h/local-ops/scripts/storage/backup.sh run
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=local-ops-backup

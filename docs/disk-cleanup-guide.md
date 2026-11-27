@@ -287,7 +287,7 @@ yarn cache clean
 确认 pnpm store 路径是否在系统盘还是数据盘：
 ```bash
 pnpm store path
-# 若在 ${DATA_ROOT}/.pnpm-store/ 则不影响系统盘
+# 若在数据根目录下的 .pnpm-store 则不影响系统盘
 ```
 
 ---

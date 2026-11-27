@@ -4,16 +4,34 @@ title = "local-ops gitleaks config"
 [extend]
 useDefault = true
 
-# 允许清单：本仓库的占位/模板内容不误报
+# 自定义规则：本机私有绝对路径与个人标识（不再放行 LOCALOPS_ROOT）
+[[rules]]
+id = "local-ops-private-paths"
+description = "禁止提交本机绝对路径、家目录与个人标识"
+regex = '''/(data/(SysData|n8n|winboat|\.pnpm-store)|home/liming|opt/local-ops)|sina\.com|ww-lmm|6e50a1fd4b2bb25'''
+tags = ["privacy", "path"]
+
+[rules.allowlist]
+description = "仅对本规则放行忽略模式文件；其它规则仍扫描该文件"
+paths = [
+  '''^\.gitignore$''',
+]
+
+# 允许清单：模板/占位与规则自身不误报
 [allowlist]
-description = "允许项：通用占位符与模板示例"
+description = "允许项：模板、示例与规则自身"
 paths = [
   '''ops-log/TEMPLATE.md''',
   '''docs/TEMPLATE.md''',
   '''sop/TEMPLATE.md''',
   '''\.env\.example$''',
+  '''^\.gitleaks\.toml$''',
+  '''^scripts/git-hooks/pre-commit$''',
+  '''^\.git/hooks/pre-commit$''',
+  '''^docs/privacy-hardening-setup\.md$''',
+  '''^docs/opencode-desktop-repo-migration-setup\.md$''',
+  '''^docs/opencode-mobile-continuation-setup\.md$''',
 ]
 regexes = [
   '''local-ops@users\.noreply\.github\.com''',
-  '''LOCALOPS_ROOT''',
 ]

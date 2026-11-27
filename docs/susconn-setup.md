@@ -15,7 +15,7 @@
 
 ## 前置条件
 
-- [ ] 已确认 `susconn/` 位于仓库根目录（当前路径 `LOCALOPS_ROOT/susconn`）。
+- [ ] 已确认 `susconn/` 位于仓库根目录（当前路径 `<安装根>/susconn`）。
 - [ ] 运行环境为 Linux，已安装 `iproute2`（`ss`）、`iptables`；`tcpdump`/`lsof` 为取证增强项（缺失时取证脚本降级跳过）。
 - [ ] ShellCheck 已安装（用于 `security-tools.sh status` 的静态校验；缺失则跳过该项）。
 

@@ -11,7 +11,7 @@ set -euo pipefail
 SCRIPT_DIR=""
 PROJECT_ROOT=""
 # Detect project root. The original logic only checked for absolute /scripts or /local-ops.
-# In the sandbox the repository lives under LOCALOPS_ROOT, so we add a
+# In the sandbox the repository lives under <install root>, so we add a
 # fallback that sets PROJECT_ROOT to the parent directory of this script when the
 # known locations are absent.
 if [[ -d "/scripts" && -d "/scripts/lib" ]]; then
