@@ -62,6 +62,8 @@ Thumbs.db
 
 # --- 本地规划文档（不对外同步）---
 docs/github-publish-setup.md
+docs/opencode-desktop-repo-migration-setup.md
+docs/opencode-mobile-continuation-setup.md
 
 # --- 临时文件 ---
 *.tmp

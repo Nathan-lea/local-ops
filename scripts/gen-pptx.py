@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Generate a PowerPoint presentation about the local-ops project."""
 
+import os
+
 from pptx import Presentation
 from pptx.util import Inches, Pt, Emu
 from pptx.dml.color import RGBColor
@@ -301,7 +303,8 @@ def main():
              ["bootstrap — 生成 inventory 包列表",
               "list / diff — 对比声明 vs 实际状态",
               "sync — 安装缺失包",
-              "update — 全系统更新",
+              "precheck — 升级前预检（只读/确认后删）",
+              "update — 预检 + 全系统更新",
               "cache / orphans — 缓存和孤立包管理"]),
             ("docker.sh", "Docker 应用管理",
              ["up / down — 启动 / 停止声明应用",
@@ -354,7 +357,7 @@ def main():
 
     # ── Slide 6: 快速参考表 ──
     def table_cb(slide):
-        table = make_table(slide, 8, 2,
+        table = make_table(slide, 9, 2,
                            Inches(MARGIN_L), Inches(1.5),
                            Inches(CONTENT_WIDTH), Inches(4.5))
         table.columns[0].width = Inches(4)
@@ -365,7 +368,8 @@ def main():
         rows_data = [
             ("安装缺失包", "./scripts/pkg.sh sync"),
             ("预览变更", "./scripts/pkg.sh diff"),
-            ("全系统更新", "./scripts/pkg.sh update"),
+            ("全系统更新（含预检）", "./scripts/pkg.sh update"),
+            ("升级前预检", "./scripts/pkg.sh precheck"),
             ("启动应用", "./scripts/docker-apps.sh up"),
             ("应用状态", "./scripts/docker-apps.sh ps"),
             ("健康检查", "./scripts/health-check.sh"),
@@ -558,7 +562,8 @@ def main():
     set_paragraph(tb3.text_frame, "声明式 · 模块化 · 安全  |  让运维变得简单", size=16, color=LIGHT_TEXT, alignment=PP_ALIGN.CENTER)
 
     # Save
-    output_path = "LOCALOPS_ROOT/docs/local-ops-intro.pptx"
+    output_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                               "docs", "local-ops-intro.pptx")
     prs.save(output_path)
     print(f"Presentation saved to {output_path}")
 

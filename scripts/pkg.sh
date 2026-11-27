@@ -26,6 +26,8 @@ init_logging "$@"
 
 PRUNE=false
 SKIP_CONFIRM=false
+PRECHECK_INTERACTIVE=false
+declare -a IGNORE_ARGS=()
 
 usage() {
     cat <<EOF
@@ -36,13 +38,14 @@ usage() {
   list         显示声明 vs 实际的差异概览
   diff         干运行模式，预览 sync 操作
   sync         安装缺失包（--prune 同时删除多余包）
-  update       全系统更新（pacman + yay）
+  update       升级前预检 + 全系统更新（pacman + yay）
+  precheck     升级前预检（只读报告；--prune 时进入确认删除流程）
   cache        显示/清理 pacman 和 yay 缓存
   orphans      显示/清理孤立包
 
 选项:
-  --prune      (sync/orphans) 同时删除多余包
-  --yes, -y    跳过交互确认
+  --prune      (sync/orphans/precheck) 同时删除多余包/预检候选
+  --yes, -y    跳过交互确认（不授权预检删除候选）
   -h, --help   显示帮助
 EOF
     exit 0
@@ -55,6 +58,85 @@ get_official_explicit() { comm -23 <(get_explicit_packages) <(get_aur_packages);
 get_aur_explicit()      { comm -12 <(get_explicit_packages) <(get_aur_packages); }
 get_declared_pacman()   { yaml_list "packages.pacman" "$INVENTORY" 2>/dev/null | sort; }
 get_declared_aur()      { yaml_list "packages.aur" "$INVENTORY" 2>/dev/null | sort; }
+
+# --- 预检: ignore 列表（inventory 为唯一真相源）---
+get_declared_ignore() {
+    yaml_list "packages.ignore" "$INVENTORY" 2>/dev/null | sed '/^$/d' || true
+}
+
+# --- 预检: 已声明 AUR 包 + 其本地依赖闭包（用于排除误报）---
+get_aur_closure() {
+    local declared p
+    declared=$(get_declared_aur)
+    [[ -z "$declared" ]] && return 0
+    {
+        echo "$declared"
+        if command -v pactree >/dev/null 2>&1; then
+            while IFS= read -r p; do
+                [[ -z "$p" ]] && continue
+                pactree -l "$p" 2>/dev/null || true
+            done <<< "$declared"
+        else
+            echo "[WARN] pactree 不可用，AUR 闭包仅使用 inventory 声明列表" >&2
+        fi
+    } | sed -E 's/[<>=].*$//' | sed '/^$/d' | sort -u
+}
+
+# --- 预检: 已安装但不在任何启用仓库、且不属于 AUR 闭包的包 ---
+# 输出: name<TAB>version
+find_stale_packages() {
+    local tmp_all tmp_known
+    tmp_all=$(mktemp)
+    tmp_known=$(mktemp)
+    pacman -Q --color never 2>/dev/null > "$tmp_all" || true
+    {
+        pacman -Slq 2>/dev/null || true
+        get_aur_closure
+    } | sort -u > "$tmp_known"
+    awk 'NR==FNR { known[$1]=1; next } !($1 in known) { print $1 "\t" $2 }' "$tmp_known" "$tmp_all" | sort
+    rm -f "$tmp_all" "$tmp_known"
+}
+
+# --- 预检: ignore 项校验 ---
+# 输出: KIND|包名|版本|说明  (KIND: DEPENDENCY / STALE_IGNORE / NOT_IN_REPO)
+check_ignored_dependencies() {
+    local ignore_list ignored installed rev deps r dep_count
+    ignore_list=$(get_declared_ignore)
+    [[ -z "$ignore_list" ]] && { log_info "ignore 列表为空，跳过校验"; return 0; }
+    while IFS= read -r ignored; do
+        [[ -z "$ignored" ]] && continue
+        installed=$(pacman -Q "$ignored" 2>/dev/null | awk '{print $2}' || true)
+        if [[ -z "$installed" ]]; then
+            echo "STALE_IGNORE|$ignored|-|未安装，可考虑从 ignore 移除"
+            continue
+        fi
+        rev=$(pactree -rl "$ignored" 2>/dev/null | sed -E 's/[<>=].*$//' | grep -vxF "$ignored" | sort -u || true)
+        deps=""
+        dep_count=0
+        while IFS= read -r r; do
+            [[ -z "$r" ]] && continue
+            if grep -qxF "$r" <<< "$ignore_list"; then continue; fi
+            dep_count=$((dep_count + 1))
+            (( dep_count <= 5 )) && deps="${deps:+$deps, }$r"
+        done <<< "$rev"
+        (( dep_count > 5 )) && deps="${deps} ... 等 ${dep_count} 个包"
+        if [[ -n "$deps" ]]; then
+            echo "DEPENDENCY|$ignored|$installed|被以下包依赖: $deps"
+        elif ! pacman -Si "$ignored" >/dev/null 2>&1; then
+            echo "NOT_IN_REPO|$ignored|$installed|不在启用仓库（遗留包或 AUR）"
+        fi
+    done <<< "$ignore_list"
+}
+
+# --- 预检: 从 inventory 构造 --ignore 参数数组 ---
+build_ignore_args() {
+    IGNORE_ARGS=()
+    local p
+    while IFS= read -r p; do
+        [[ -z "$p" ]] && continue
+        IGNORE_ARGS+=(--ignore "$p")
+    done < <(get_declared_ignore)
+}
 
 # --- 子命令: bootstrap ---
 cmd_bootstrap() {
@@ -197,16 +279,176 @@ cmd_sync() {
     [[ "$ipac" -eq 0 && "$iaur" -eq 0 ]] && log_success "所有声明的包已安装"
 }
 
+# --- 预检: 交互选择并删除候选包（只在用户明确确认后执行）---
+select_and_remove_stale() {
+    local candidates_file="$1"
+    [[ -s "$candidates_file" ]] || return 0
+
+    local -a names=()
+    local p ver
+    while IFS=$'\t' read -r p ver; do
+        names+=("$p")
+    done < "$candidates_file"
+    local n=${#names[@]}
+
+    echo ""
+    log_info "发现 ${n} 个删除候选（回车=全不选，a=全部，或输入编号如 1,3,5）"
+    local choice
+    read -rp "选择要删除的包: " choice
+    [[ -z "$choice" ]] && { log_info "已跳过删除"; return 0; }
+
+    local -a selected=()
+    if [[ "$choice" == "a" || "$choice" == "A" ]]; then
+        selected=("${names[@]}")
+    else
+        local -a ids=()
+        IFS=',' read -ra ids <<< "$choice"
+        local id
+        for id in "${ids[@]}"; do
+            id=$(echo "$id" | tr -d '[:space:]')
+            if [[ ! "$id" =~ ^[0-9]+$ ]]; then log_warn "无效编号: $id"; continue; fi
+            if (( id >= 1 && id <= n )); then
+                selected+=("${names[$((id-1))]}")
+            else
+                log_warn "编号越界: $id"
+            fi
+        done
+    fi
+    if (( ${#selected[@]} == 0 )); then
+        log_info "未选中任何包"
+        return 0
+    fi
+
+    echo ""
+    log_info "pacman -Rp 干跑（仅展示将删除的目标）:"
+    pacman -Rp "${selected[@]}" 2>&1 | sed 's/^/  /' || true
+    local versions
+    versions=$(pacman -Q "${selected[@]}" 2>/dev/null || true)
+    echo ""
+    local yn
+    read -rp "确认删除以上包？[y/N] " yn
+    if [[ "$yn" != "y" && "$yn" != "Y" ]]; then
+        log_info "取消删除"
+        return 0
+    fi
+
+    sudo pacman -Rns "${selected[@]}" --noconfirm
+    log_success "已删除 ${#selected[@]} 个包"
+
+    local logfile
+    logfile="$PROJECT_ROOT/ops-log/$(date +%Y-%m-%d)_pkg-precheck-remove.md"
+    {
+        echo "# 升级前预检删除记录 - $(date +%Y-%m-%d)"
+        echo ""
+        echo "## 删除的包（删除前版本）"
+        echo '```'
+        echo "$versions"
+        echo '```'
+        echo ""
+        echo "## 回滚方案"
+        echo '```bash'
+        echo "# 仍在仓库的包:"
+        echo "sudo pacman -S ${selected[*]}"
+        echo "# 已从仓库移除的包（需有归档包文件）:"
+        echo "sudo pacman -U /path/to/<包名>-<版本>-x86_64.pkg.tar.zst"
+        echo '```'
+    } >> "$logfile"
+    log_info "已写入 $logfile"
+}
+
+# --- 子命令: precheck（只读报告；--prune 或 update 调用时进入确认删除）---
+cmd_precheck() {
+    local stale_file candidates_file ignore_file
+    stale_file=$(mktemp)
+    candidates_file=$(mktemp)
+    ignore_file=$(mktemp)
+
+    find_stale_packages > "$stale_file"
+    local stale_count
+    stale_count=$(grep -c . "$stale_file" || true)
+
+    local patterns
+    patterns=$(yaml_list "precheck.cleanup_patterns" "$INVENTORY" 2>/dev/null || true)
+    [[ -z "$patterns" ]] && patterns='^lib32-'
+
+    local p ver pat matched
+    while IFS=$'\t' read -r p ver; do
+        [[ -z "$p" ]] && continue
+        matched=false
+        while IFS= read -r pat; do
+            [[ -z "$pat" ]] && continue
+            if [[ "$p" =~ $pat ]]; then matched=true; break; fi
+        done <<< "$patterns"
+        [[ "$matched" == true ]] && printf '%s\t%s\n' "$p" "$ver" >> "$candidates_file"
+    done < "$stale_file"
+    local cand_count
+    cand_count=$(grep -c . "$candidates_file" || true)
+
+    echo ""
+    log_info "=== 升级前预检 ==="
+    echo ""
+    echo "[高危] 非仓库包 · 删除候选（匹配 cleanup_patterns）:"
+    if (( cand_count > 0 )); then
+        local i=1
+        while IFS=$'\t' read -r p ver; do
+            printf "  [%2d] %-34s %s\n" "$i" "$p" "$ver"
+            i=$((i + 1))
+        done < "$candidates_file"
+    else
+        echo "  （无）"
+    fi
+
+    echo ""
+    echo "[参考] 其它非仓库包（多为 AUR，仅统计不删）:"
+    comm -23 <(cut -f1 "$stale_file" | sort) <(cut -f1 "$candidates_file" | sort) | sed 's/^/  /' || true
+
+    echo ""
+    echo "[ignore 校验]:"
+    check_ignored_dependencies > "$ignore_file"
+    local kind name iversion detail warn=0
+    while IFS='|' read -r kind name iversion detail; do
+        [[ -z "$kind" ]] && continue
+        case "$kind" in
+            DEPENDENCY)   echo -e "  ${YELLOW}[依赖冲突]${NC} $name $iversion — $detail"; warn=$((warn + 1)) ;;
+            STALE_IGNORE) echo -e "  [已失效]   $name — $detail" ;;
+            NOT_IN_REPO)  echo -e "  [非仓库]   $name $iversion — $detail" ;;
+        esac
+    done < "$ignore_file"
+    (( warn == 0 )) && echo "  无被依赖的 ignore 项"
+
+    echo ""
+    log_info "预检完成: ${stale_count} 个非仓库包, ${cand_count} 个删除候选, ${warn} 个 ignore 依赖冲突"
+    LOG_SUMMARY="precheck: ${stale_count} stale, ${cand_count} candidates, ${warn} ignore warnings"
+
+    if [[ "$PRECHECK_INTERACTIVE" == "true" || "$PRUNE" == true ]]; then
+        if [[ "$SKIP_CONFIRM" == "true" ]]; then
+            log_warn "--yes: 跳过删除确认（不授权删除）"
+        else
+            select_and_remove_stale "$candidates_file"
+        fi
+    fi
+
+    rm -f "$stale_file" "$candidates_file" "$ignore_file"
+}
+
 # --- 子命令: update ---
 cmd_update() {
     local UPDATE_FAILED=false
 
+    if [[ "$(yaml_get 'precheck.enabled' "$INVENTORY" 2>/dev/null || true)" == "True" ]]; then
+        PRECHECK_INTERACTIVE=true
+        cmd_precheck
+        [[ "$SKIP_CONFIRM" == "true" ]] && log_warn "预检发现未处理（--yes 不授权删除）"
+    fi
+
+    build_ignore_args
+
     log_info "更新官方仓库..."
-    sudo pacman -Syu --noconfirm || UPDATE_FAILED=true
+    sudo pacman -Syu --noconfirm "${IGNORE_ARGS[@]}" || UPDATE_FAILED=true
     log_success "官方仓库更新完成"
 
     log_info "更新 AUR..."
-    yay -Syu --noconfirm || UPDATE_FAILED=true
+    yay -Syu --noconfirm "${IGNORE_ARGS[@]}" || UPDATE_FAILED=true
     log_success "AUR 更新完成"
 
     local orphan
@@ -305,6 +547,7 @@ cmd_orphans() {
 
 # --- 参数解析 ---
 [[ $# -lt 1 ]] && usage
+[[ "$1" == "-h" || "$1" == "--help" ]] && usage
 COMMAND="$1"; shift
 
 while [[ $# -gt 0 ]]; do
@@ -322,6 +565,7 @@ case "$COMMAND" in
     diff)      cmd_diff ;;
     sync)      cmd_sync ;;
     update)    cmd_update ;;
+    precheck)  cmd_precheck ;;
     cache)     cmd_cache ;;
     orphans)   cmd_orphans ;;
     *)         log_error "未知命令: $COMMAND"; usage ;;
