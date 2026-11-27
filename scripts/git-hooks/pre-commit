@@ -39,7 +39,7 @@ PATTERNS=(
   '-----BEGIN .*PRIVATE KEY-----'
   '/data/(SysData|n8n|winboat|\.pnpm-store)'
   '/home/liming'
-  'LOCALOPS_ROOT'
+  '/opt/local-ops'
   'sina\.com'
   'ww-lmm'
   '6e50a1fd4b2bb25'

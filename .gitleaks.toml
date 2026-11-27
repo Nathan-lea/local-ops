@@ -4,7 +4,7 @@ title = "local-ops gitleaks config"
 [extend]
 useDefault = true
 
-# 自定义规则：本机私有绝对路径与个人标识（不再放行 LOCALOPS_ROOT）
+# 自定义规则：本机私有绝对路径与个人标识（不再放行 /opt/local-ops）
 [[rules]]
 id = "local-ops-private-paths"
 description = "禁止提交本机绝对路径、家目录与个人标识"
