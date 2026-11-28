@@ -1,0 +1,13 @@
+# 测试用父包 PKGBUILD：依赖 demo-risky，自身静态分析无风险
+pkgname=demo-parent
+pkgver=2.0
+pkgrel=1
+pkgdesc="Parent fixture whose AUR dependency is demo-risky"
+arch=('any')
+depends=('demo-risky')
+source=('https://github.com/x/demo-parent.tar.gz')
+sha256sums=('1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef')
+
+build() {
+    echo "building demo-parent"
+}

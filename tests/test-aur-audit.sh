@@ -11,9 +11,20 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 ANALYZER="$PROJECT_ROOT/scripts/security/lib/aur-analyze.py"
+AUDIT="$PROJECT_ROOT/scripts/security/aur-audit.sh"
 FIXTURES="$PROJECT_ROOT/tests/fixtures/aur"
 CANARY="/tmp/opencode/aur-audit-must-not-exist"
 TRUSTED="github.com,gitlab.com,aur.archlinux.org,codeberg.org"
+TMP_ROOT="$(mktemp -d /tmp/opencode/aur-audit-cli.XXXXXX)"
+trap 'rm -rf -- "$TMP_ROOT"' EXIT
+
+# 隔离缓存与报告目录，避免污染真实 ~/.cache 与 reports/
+audit_env() {
+    AUR_AUDIT_FIXTURE_DIR="$FIXTURES" \
+    AUR_AUDIT_CACHE_DIR="$TMP_ROOT/cache" \
+    AUR_AUDIT_REPORT_DIR="$TMP_ROOT/reports" \
+    bash "$AUDIT" "$@"
+}
 
 PASS_COUNT=0
 FAIL_COUNT=0
@@ -62,6 +73,156 @@ json_field() {
 }
 
 # --- 测试用例 -----------------------------------------------------------------
+
+test_check_fixture_safe_and_risky() {
+    local out rc=0 json rc_json=0 report
+
+    out=$(audit_env check demo-safe) || rc=$?
+    assert_eq 0 "$rc" "check demo-safe exit code"
+    assert_contains "$out" "ALLOW" "safe verdict ALLOW"
+
+    json=$(audit_env check demo-risky --json) || rc_json=$?
+    assert_eq 0 "$rc_json" "check demo-risky --json exit code"
+    assert_eq "true" "$(json_field "$json" '.verdict == "BLOCK"')" "risky verdict BLOCK"
+    assert_contains "$json" "P1" "risky JSON includes P1"
+
+    report=$(find "$TMP_ROOT/reports" -type f -name '*_demo-safe.json' -print -quit 2>/dev/null || true)
+    if [[ -n "$report" ]] && jq -e . "$report" >/dev/null 2>&1; then
+        printf '    [OK] safe report generated and valid JSON\n'
+    else
+        ASSERT_FAILED=true
+        printf '    [FAIL] safe report missing or invalid JSON\n' >&2
+    fi
+
+    report=$(find "$TMP_ROOT/reports" -type f -name '*_demo-risky.json' -print -quit 2>/dev/null || true)
+    if [[ -n "$report" ]] && jq -e . "$report" >/dev/null 2>&1; then
+        printf '    [OK] risky report generated and valid JSON\n'
+    else
+        ASSERT_FAILED=true
+        printf '    [FAIL] risky report missing or invalid JSON\n' >&2
+    fi
+}
+
+test_check_rejects_bad_pkgname() {
+    rm -f "$CANARY"
+    local out rc=0
+    out=$(audit_env check 'x; rm -rf /' 2>&1) || rc=$?
+    if (( rc != 0 )); then
+        printf '    [OK] invalid package name rejected (rc=%s)\n' "$rc"
+    else
+        ASSERT_FAILED=true
+        printf '    [FAIL] invalid package name was not rejected\n' >&2
+    fi
+    assert_contains "$out" "invalid package name" "invalid package name error message"
+    if [[ -e "$CANARY" ]]; then
+        ASSERT_FAILED=true
+        printf '    [FAIL] injected command was executed: %s\n' "$CANARY" >&2
+    else
+        printf '    [OK] injected command was not executed\n'
+    fi
+}
+
+test_scan_installed_list() {
+    local bin="$TMP_ROOT/bin" rc=0 rc_json=0 out json
+    mkdir -p "$bin"
+    cat > "$bin/pacman" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+    -Qm|-Q) printf 'demo-safe 1.2.3-1\n' ;;
+    *) exit 1 ;;
+esac
+EOF
+    chmod +x "$bin/pacman"
+
+    out=$(PATH="${bin}:${PATH}" \
+        AUR_AUDIT_FIXTURE_DIR="$FIXTURES" \
+        AUR_AUDIT_CACHE_DIR="$TMP_ROOT/cache-scan" \
+        AUR_AUDIT_REPORT_DIR="$TMP_ROOT/reports-scan" \
+        bash "$AUDIT" scan) || rc=$?
+    assert_eq 0 "$rc" "scan exit code"
+    assert_contains "$out" "demo-safe" "scan table includes demo-safe"
+
+    json=$(PATH="${bin}:${PATH}" \
+        AUR_AUDIT_FIXTURE_DIR="$FIXTURES" \
+        AUR_AUDIT_CACHE_DIR="$TMP_ROOT/cache-scan" \
+        AUR_AUDIT_REPORT_DIR="$TMP_ROOT/reports-scan" \
+        bash "$AUDIT" scan --json) || rc_json=$?
+    assert_eq 0 "$rc_json" "scan --json exit code"
+    assert_eq "true" "$(json_field "$json" 'length == 1 and .[0].package == "demo-safe"')" \
+        "scan --json is an array with demo-safe"
+}
+
+test_unknown_source_blocks() {
+    local out rc=0
+    out=$(AUR_AUDIT_FIXTURE_DIR="$FIXTURES" \
+        AUR_AUDIT_CACHE_DIR="$TMP_ROOT/cache-nosrc" \
+        AUR_AUDIT_REPORT_DIR="$TMP_ROOT/reports-nosrc" \
+        bash "$AUDIT" check demo-nosrc --json) || rc=$?
+    assert_eq 0 "$rc" "check demo-nosrc exit code"
+    assert_contains "$out" "UNKNOWN_SOURCE" "UNKNOWN_SOURCE finding present"
+    assert_eq "unavailable" "$(json_field "$out" '.source_status')" "source_status unavailable"
+    # spec 第 90 行：JSON verdict 保持 REVIEW；闸门（Task 3）负责按 BLOCK 处理。
+    assert_eq "REVIEW" "$(json_field "$out" '.verdict')" "verdict stays REVIEW per spec line 90"
+}
+
+test_verify_version_contract() {
+    local out rc=0 out2 rc2=0 out3 rc3=0
+    out=$(audit_env verify demo-safe 1.2.3-1) || rc=$?
+    assert_eq 0 "$rc" "verify unchanged exit 0"
+    assert_eq "1.2.3-1" "$out" "verify prints current version"
+
+    out2=$(audit_env verify demo-safe 0.0.1) || rc2=$?
+    assert_eq 1 "$rc2" "verify changed exit 1"
+    assert_eq "1.2.3-1" "$out2" "verify still prints current version"
+
+    out3=$(audit_env verify 'x; rm -rf /' 1 2>/dev/null) || rc3=$?
+    if (( rc3 != 0 )); then
+        printf '    [OK] verify rejects invalid name (rc=%s)\n' "$rc3"
+    else
+        ASSERT_FAILED=true
+        printf '    [FAIL] verify accepted invalid name\n' >&2
+    fi
+}
+
+test_disabled_config_exit4() {
+    local cfg="$TMP_ROOT/disabled.yaml" err="$TMP_ROOT/disabled.stderr" out rc=0
+    local scan_err="$TMP_ROOT/disabled-scan.stderr" scan_out scan_rc=0
+    cat > "$cfg" <<'EOF'
+security:
+  aur_audit:
+    enabled: false
+EOF
+
+    out=$(AUR_AUDIT_CONFIG="$cfg" \
+        AUR_AUDIT_CACHE_DIR="$TMP_ROOT/cache-disabled" \
+        AUR_AUDIT_REPORT_DIR="$TMP_ROOT/reports-disabled" \
+        AUR_AUDIT_FIXTURE_DIR="$FIXTURES" \
+        bash "$AUDIT" check demo-safe --json 2>"$err") || rc=$?
+    assert_eq 4 "$rc" "disabled check exit code"
+    assert_eq "" "$out" "disabled check emits no stdout"
+    assert_contains "$(cat "$err")" "disabled" "disabled check warns on stderr"
+    if [[ "$out" == *verdict* ]]; then
+        ASSERT_FAILED=true
+        printf '    [FAIL] disabled check emitted a verdict in stdout\n' >&2
+    else
+        printf '    [OK] disabled check emitted no verdict field\n'
+    fi
+
+    scan_out=$(AUR_AUDIT_CONFIG="$cfg" \
+        AUR_AUDIT_CACHE_DIR="$TMP_ROOT/cache-disabled" \
+        AUR_AUDIT_REPORT_DIR="$TMP_ROOT/reports-disabled" \
+        AUR_AUDIT_FIXTURE_DIR="$FIXTURES" \
+        bash "$AUDIT" scan --json 2>"$scan_err") || scan_rc=$?
+    assert_eq 4 "$scan_rc" "disabled scan exit code"
+    assert_eq "" "$scan_out" "disabled scan emits no stdout"
+    assert_contains "$(cat "$scan_err")" "disabled" "disabled scan warns on stderr"
+    if [[ "$scan_out" == *verdict* ]]; then
+        ASSERT_FAILED=true
+        printf '    [FAIL] disabled scan emitted a verdict in stdout\n' >&2
+    else
+        printf '    [OK] disabled scan emitted no verdict field\n'
+    fi
+}
 
 test_analyzer_safe_fixture() {
     local meta='{"NumVotes":5,"Popularity":5.0,"OutOfDate":null,"Maintainer":"alice"}'
@@ -244,6 +405,30 @@ should_run() {
 printf '========================================\n'
 printf ' AUR 静态分析器测试\n'
 printf '========================================\n'
+
+if should_run test_check_fixture_safe_and_risky; then
+    run_test test_check_fixture_safe_and_risky test_check_fixture_safe_and_risky
+fi
+
+if should_run test_check_rejects_bad_pkgname; then
+    run_test test_check_rejects_bad_pkgname test_check_rejects_bad_pkgname
+fi
+
+if should_run test_scan_installed_list; then
+    run_test test_scan_installed_list test_scan_installed_list
+fi
+
+if should_run test_unknown_source_blocks; then
+    run_test test_unknown_source_blocks test_unknown_source_blocks
+fi
+
+if should_run test_verify_version_contract; then
+    run_test test_verify_version_contract test_verify_version_contract
+fi
+
+if should_run test_disabled_config_exit4; then
+    run_test test_disabled_config_exit4 test_disabled_config_exit4
+fi
 
 if should_run test_analyzer_safe_fixture; then
     run_test test_analyzer_safe_fixture test_analyzer_safe_fixture
