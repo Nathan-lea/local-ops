@@ -74,7 +74,7 @@ aur-audit.sh gate --out <file> <pkg>...        # 供 pkg.sh 内部调用
 | P4 | `chmod 4755` / SUID、`chown root` | +25 |
 | P5 | VCS 来源未固定 commit（`git+https://…` 无 `?rev=`） | +15 |
 | P6 | 来源域名不在 `trusted_domains` 列表 | +15 |
-| P7 | 远程来源缺少 `sha256sums`（`('SKIP')` 视为"已声明跳过"，仅 VCS 来源豁免，其余按缺失计） | +20 |
+| P7 | 远程来源缺少有效校验和（支持 makepkg 的 `md5sums`/`sha1sums`/`sha224sums`/`sha256sums`/`sha384sums`/`sha512sums`/`b2sums`，含 `sha512sums[0]=...` 索引赋值；`('SKIP')` 视为"已声明跳过"，仅 VCS 来源豁免，其余按缺失计） | +20 |
 | P8 | 构建期执行外部脚本（`bash port.sh`、`node patch.cjs` 等） | +20 |
 | P9 | 混淆手法（`eval`、base64 解码后执行） | +30（严重） |
 | D1 | AUR 依赖闭包（深度 ≤2）中存在 BLOCK 包 | +15 |

@@ -113,11 +113,17 @@ def meta_span(raw_meta: str, *fragments: str) -> str:
     return raw_meta[min(start for start, _ in spans):max(end for _, end in spans)]
 
 
-def sha256sum_tokens(text: str) -> list[str]:
-    """只取 sha256sums 的值；括号、空白与注释都不算校验和。"""
+# makepkg 支持的校验和数组都算有效校验；索引赋值（如 sha512sums[0]=...）也算。
+CHECKSUM_ARRAY_RE = (
+    r"^\s*(?:md5|sha1|sha224|sha256|sha384|sha512|b2)"
+    r"sums(?:\[\d+\])?\s*=\s*(\(.*?\)|[^\n#]*)"
+)
+
+
+def checksum_tokens(text: str) -> list[str]:
+    """取所有 makepkg 校验和数组的值；括号、空白与注释都不算校验和。"""
     tokens: list[str] = []
-    pattern = r"^\s*sha256sums\s*=\s*(\(.*?\)|[^\n#]*)"
-    for match in re.finditer(pattern, text, re.M | re.S):
+    for match in re.finditer(CHECKSUM_ARRAY_RE, text, re.M | re.S):
         value = match.group(1)
         chunk = value[1:-1] if value.startswith("(") else value
         tokens.extend(re.findall(r"['\"]([^'\"]+)['\"]", chunk))
@@ -196,12 +202,12 @@ def check_pkgbuild(text: str, pkgname: str, trusted_csv: str, findings: Findings
         if host and not any(host == d or host.endswith("." + d) for d in trusted_hosts):
             findings.add("P6", f"来源域名 {host} 不在可信域名列表", src)
 
-    sum_tokens = sha256sum_tokens(text)
+    sum_tokens = checksum_tokens(text)
     has_real_sum = any(token.upper() != "SKIP" for token in sum_tokens)
     has_skip_sum = any(token.upper() == "SKIP" for token in sum_tokens)
     remote_sources = [src for src in sources if re.match(r"^(?:git\+)?https?://", src)]
     if remote_sources and not has_real_sum and not (is_vcs and has_skip_sum):
-        findings.add("P7", "远程来源缺少有效 sha256sums", remote_sources[0])
+        findings.add("P7", "远程来源缺少有效校验和", remote_sources[0])
 
     for line in text.splitlines():
         if not line.strip():

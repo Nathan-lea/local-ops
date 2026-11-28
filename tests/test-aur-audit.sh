@@ -479,6 +479,64 @@ EOF
     assert_eq "false" "$(json_field "$out_vcs" 'any(.findings[]; .id == "P7")')" "multi-line SKIP exempt for VCS"
 }
 
+# P7 应识别 makepkg 支持的所有校验和数组，而不只是 sha256sums。
+# cursor-bin 使用 sha512sums + sha512sums[0]=... 索引覆盖，曾触发误报。
+test_analyzer_checksum_algorithms() {
+    local tmp="$TMP_ROOT/analyzer-checksums" rc=0
+    mkdir -p "$tmp"
+    local meta='{"NumVotes":5,"Popularity":5.0,"OutOfDate":null,"Maintainer":"alice"}'
+    local case_name body out expect_p7
+    local -a cases=(sha512_plain sha512_indexed b2sums sha512_skip_nonvcs sha512_skip_vcs)
+
+    for case_name in "${cases[@]}"; do
+        rc=0
+        case "${case_name}" in
+            sha512_plain)
+                printf -v body '%s\n' \
+                    'pkgname=demo-sum' 'pkgver=1' 'pkgrel=1' \
+                    "source=('https://evil.example/x.tar.gz')" \
+                    "sha512sums=('arealhash')"
+                expect_p7=false ;;
+            sha512_indexed)
+                printf -v body '%s\n' \
+                    'pkgname=demo-sum' 'pkgver=1' 'pkgrel=1' \
+                    "source=('https://evil.example/x.tar.gz')" \
+                    "sha512sums=('SKIP'" \
+                    "sha512sums[0]=c9f7a3b01a4112dfe2d6518245dd132c60182e895cbfa52827d3ab8210a06e900f1fadfa57e9c983fefa3b7cf76c9d61b3caa5ffd0bfe76707b2f8fd466f3a40" \
+                    ')'
+                expect_p7=false ;;
+            b2sums)
+                printf -v body '%s\n' \
+                    'pkgname=demo-sum' 'pkgver=1' 'pkgrel=1' \
+                    "source=('https://evil.example/x.tar.gz')" \
+                    "b2sums=('arealhash')"
+                expect_p7=false ;;
+            sha512_skip_nonvcs)
+                printf -v body '%s\n' \
+                    'pkgname=demo-sum' 'pkgver=1' 'pkgrel=1' \
+                    "source=('https://evil.example/x.tar.gz')" \
+                    "sha512sums=('SKIP')"
+                expect_p7=true ;;
+            sha512_skip_vcs)
+                printf -v body '%s\n' \
+                    'pkgname=demo-sum' 'pkgver=1' 'pkgrel=1' \
+                    "source=('git+https://github.com/x/demo.git?rev=abc123')" \
+                    "sha512sums=('SKIP')"
+                expect_p7=false ;;
+        esac
+        printf '%s\n' "$body" > "$tmp/PKGBUILD"
+        out=$(python3 "$ANALYZER" \
+            --pkgbuild "$tmp/PKGBUILD" \
+            --meta "$meta" \
+            --trusted-domains "$TRUSTED" \
+            --block-score 60) || rc=$?
+        assert_eq 0 "$rc" "${case_name}: analyzer exit code"
+        assert_eq "$expect_p7" \
+            "$(json_field "$out" 'any(.findings[]; .id == "P7")')" \
+            "${case_name}: P7 presence"
+    done
+}
+
 # 表驱动补齐此前无直接断言的规则：P9 / P5 / P8 / M2 / 分数封顶。
 test_analyzer_rules_table_driven() {
     local tmp="$TMP_ROOT/analyzer-table" rc=0
@@ -1275,7 +1333,7 @@ test_config_section_present() {
         [max_dep_depth]=2
         [cache_ttl_hours]=24
         [request_timeout_seconds]=15
-        [trusted_domains]='["github.com","gitlab.com","aur.archlinux.org","codeberg.org"]'
+        # trusted_domains 允许本机增补厂商域名，下面单独按“包含必需默认域名”校验
         [allow]='[]'
     )
 
@@ -1316,8 +1374,20 @@ for key in keys:
         done <<< "$out"
 
         for key in "${keys[@]}"; do
-            assert_eq "${expected[$key]}" "${actual[$key]:-<missing>}" \
-                "security.aur_audit.${key} (${cfg##*/})"
+            if [[ "$key" == "trusted_domains" ]]; then
+                local d has
+                for d in github.com gitlab.com aur.archlinux.org codeberg.org; do
+                    has=$(python3 -c '
+import json, sys
+print("true" if sys.argv[2] in json.loads(sys.argv[1]) else "false")
+' "${actual[$key]:-[]}" "$d") || has=false
+                    assert_eq "true" "$has" \
+                        "security.aur_audit.trusted_domains contains ${d} (${cfg##*/})"
+                done
+            else
+                assert_eq "${expected[$key]}" "${actual[$key]:-<missing>}" \
+                    "security.aur_audit.${key} (${cfg##*/})"
+            fi
         done
     done
 }
@@ -1480,6 +1550,10 @@ fi
 
 if should_run test_analyzer_multiline_skip_still_p7; then
     run_test test_analyzer_multiline_skip_still_p7 test_analyzer_multiline_skip_still_p7
+fi
+
+if should_run test_analyzer_checksum_algorithms; then
+    run_test test_analyzer_checksum_algorithms test_analyzer_checksum_algorithms
 fi
 
 if should_run test_analyzer_rules_table_driven; then
