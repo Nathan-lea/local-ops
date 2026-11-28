@@ -17,17 +17,25 @@ set -euo pipefail
 #log_error()   { echo -e "${RED}[ERROR]${NC} $*" >&2; }
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-INVENTORY="$PROJECT_ROOT/inventory/local.yaml"
+INVENTORY="${PKG_INVENTORY:-${PROJECT_ROOT}/inventory/local.yaml}"
 
-source "$PROJECT_ROOT/scripts/lib/lib-yaml.sh"
-source "$PROJECT_ROOT/scripts/lib/lib-util.sh"
-source "$PROJECT_ROOT/scripts/lib/lib-common.sh"
+source "${PROJECT_ROOT}/scripts/lib/lib-yaml.sh"
+source "${PROJECT_ROOT}/scripts/lib/lib-util.sh"
+source "${PROJECT_ROOT}/scripts/lib/lib-common.sh"
 init_logging "$@"
+LOG_FILE="${PKG_LOG_FILE:-${LOG_FILE}}"
 
+AUR_AUDIT_BIN="${PROJECT_ROOT}/scripts/security/aur-audit.sh"
 PRUNE=false
 SKIP_CONFIRM=false
 PRECHECK_INTERACTIVE=false
+ALLOW_AUR_RISK=false
+AUR_GATE_FAILED=false
+AUR_POSTVERIFY_FAILED=false
 declare -a IGNORE_ARGS=()
+declare -a AUR_APPROVED=()
+declare -a AUR_SKIPPED=()
+declare -A AUR_OLD_VERSIONS=()
 
 usage() {
     cat <<EOF
@@ -45,7 +53,8 @@ usage() {
 
 选项:
   --prune      (sync/orphans/precheck) 同时删除多余包/预检候选
-  --yes, -y    跳过交互确认（不授权预检删除候选）
+  --yes, -y    跳过交互确认（不授权预检删除候选，也不绕过 AUR 审计）
+  --allow-aur-risk  跳过 AUR 安全闸门（记录 WARN，请谨慎使用）
   -h, --help   显示帮助
 EOF
     exit 0
@@ -136,6 +145,135 @@ build_ignore_args() {
         [[ -z "$p" ]] && continue
         IGNORE_ARGS+=(--ignore "$p")
     done < <(get_declared_ignore)
+}
+
+# --- AUR 审计闸门辅助函数 -----------------------------------------------------
+
+# 数组 -> 换行分隔字符串（空数组输出空串，避免 printf 产生空行）
+aur_array_to_lines() {
+    (( $# > 0 )) || return 0
+    printf '%s\n' "$@"
+}
+
+# 返回 "aur-audit: skipped=[a,b]" 片段；无跳过项时返回空串
+aur_audit_summary_part() {
+    (( ${#AUR_SKIPPED[@]} > 0 )) || return 0
+    local joined
+    joined=$(IFS=,; printf '%s' "${AUR_SKIPPED[*]}")
+    printf 'aur-audit: skipped=[%s]' "${joined}"
+    return 0
+}
+
+aur_audit_append_summary() {
+    local part
+    part=$(aur_audit_summary_part)
+    if [[ -n "${part}" ]]; then
+        LOG_SUMMARY="${LOG_SUMMARY:+${LOG_SUMMARY}; }${part}"
+    fi
+    if [[ "${AUR_GATE_FAILED}" == true ]]; then
+        LOG_SUMMARY="${LOG_SUMMARY:+${LOG_SUMMARY}; }aur-audit: gate failed"
+    fi
+    return 0
+}
+
+# 调用 aur-audit.sh gate，按 TSV 第 4 列（跳过原因）过滤。
+# 只有原因列为空才算批准；BLOCK + 空原因表示已在 tty 确认，同样批准。
+# 全局输出: AUR_APPROVED / AUR_SKIPPED / AUR_GATE_FAILED。
+gate_aur_packages() {
+    local -a packages=("$@")
+    AUR_APPROVED=()
+    AUR_SKIPPED=()
+    AUR_GATE_FAILED=false
+    (( ${#packages[@]} > 0 )) || return 0
+
+    if [[ "${ALLOW_AUR_RISK}" == true ]]; then
+        log_warn "--allow-aur-risk: 跳过 AUR 安全闸门（${#packages[@]} 个包未经审计）"
+        AUR_APPROVED=("${packages[@]}")
+        return 0
+    fi
+    if [[ ! -f "${AUR_AUDIT_BIN}" ]]; then
+        AUR_APPROVED=("${packages[@]}")
+        return 0
+    fi
+
+    local -A requested=()
+    local p
+    for p in "${packages[@]}"; do
+        requested["${p}"]=1
+    done
+
+    local gate_file rc=0
+    gate_file=$(mktemp "${TMPDIR:-/tmp}/local-ops-aur-gate.XXXXXX")
+    bash "${AUR_AUDIT_BIN}" gate --out "${gate_file}" "${packages[@]}" || rc=$?
+
+    case "${rc}" in
+        0)
+            local row pkg reason p
+            local -a cols=()
+            local -A seen=()
+            while IFS= read -r row; do
+                [[ -z "${row}" ]] && continue
+                IFS=$'\t' read -r -a cols <<< "${row}"
+                pkg="${cols[0]:-}"
+                reason="${cols[3]:-}"
+                [[ -n "${requested[${pkg}]:-}" ]] || continue
+                seen["${pkg}"]=1
+                if [[ -z "${reason}" ]]; then
+                    AUR_APPROVED+=("${pkg}")
+                else
+                    AUR_SKIPPED+=("${pkg}")
+                fi
+            done < "${gate_file}"
+            # TSV 缺行也按跳过处理，绝不静默安装未经审计的包。
+            for p in "${packages[@]}"; do
+                [[ -n "${seen[${p}]:-}" ]] || AUR_SKIPPED+=("${p}")
+            done
+            ;;
+        4)
+            log_warn "aur-audit 配置已禁用（enabled: false），AUR 闸门绕过"
+            AUR_APPROVED=("${packages[@]}")
+            ;;
+        *)
+            # 2=用法/非法包名, 3=审计器故障, 其它=未知：一律 fail-closed。
+            log_error "aur-audit 闸门失败（exit=${rc}）：跳过全部 AUR 包（fail-closed）"
+            AUR_GATE_FAILED=true
+            AUR_SKIPPED=("${packages[@]}")
+            ;;
+    esac
+    rm -f "${gate_file}"
+    return 0
+}
+
+# 升级后复核被跳过的 AUR 包：版本被改动即 fail-closed（update 非零退出）。
+aur_audit_postverify() {
+    AUR_POSTVERIFY_FAILED=false
+    [[ -f "${AUR_AUDIT_BIN}" ]] || return 0
+    [[ "${ALLOW_AUR_RISK}" == true ]] && return 0
+    local pkg old current rc
+    for pkg in "$@"; do
+        old="${AUR_OLD_VERSIONS[${pkg}]:-}"
+        [[ -n "${old}" ]] || continue
+        current=""
+        rc=0
+        current=$(bash "${AUR_AUDIT_BIN}" verify "${pkg}" "${old}" 2>/dev/null) || rc=$?
+        case "${rc}" in
+            0)
+                if [[ "${current}" != "${old}" ]]; then
+                    log_error "aur-audit: post-verify 版本不一致: ${pkg} ${old} -> ${current}"
+                    AUR_POSTVERIFY_FAILED=true
+                fi
+                ;;
+            1)
+                log_error "aur-audit: post-verify 版本已变化: ${pkg} ${old} -> ${current}"
+                AUR_POSTVERIFY_FAILED=true
+                ;;
+            *)
+                log_error "aur-audit: post-verify 无法复核: ${pkg} (exit=${rc})"
+                AUR_POSTVERIFY_FAILED=true
+                ;;
+        esac
+    done
+    return 0
 }
 
 # --- 子命令: bootstrap ---
@@ -244,11 +382,19 @@ cmd_sync() {
         log_success "官方仓库包安装完成"
     fi
 
-    if [[ -n "$to_install_aur" ]]; then
-        local count; count=$(echo "$to_install_aur" | grep -c .)
+    # AUR 安全闸门：先审计，再决定装哪些（--yes 不绕过，--allow-aur-risk 才绕过）。
+    local -a aur_candidates=()
+    if [[ -n "${to_install_aur}" ]]; then
+        mapfile -t aur_candidates <<< "${to_install_aur}"
+    fi
+    gate_aur_packages "${aur_candidates[@]}"
+    to_install_aur=$(aur_array_to_lines "${AUR_APPROVED[@]}")
+
+    if [[ -n "${to_install_aur}" ]]; then
+        local count; count=$(echo "${to_install_aur}" | grep -c .)
         log_info "安装 ${count} 个 AUR 包..."
-        local cf=""; [[ "$SKIP_CONFIRM" == true ]] && cf="--noconfirm"
-        echo "$to_install_aur" | xargs yay -S --needed $cf
+        local cf=""; [[ "${SKIP_CONFIRM}" == true ]] && cf="--noconfirm"
+        echo "${to_install_aur}" | xargs yay -S --needed ${cf}
         log_success "AUR 包安装完成"
     fi
 
@@ -265,18 +411,25 @@ cmd_sync() {
             echo "$to_remove" | sed 's/^/  /'; echo ""
             if [[ "$SKIP_CONFIRM" != true ]]; then
                 read -rp "确认删除这些包？[y/N] " answer
-                [[ "$answer" != "y" && "$answer" != "Y" ]] && { LOG_SUMMARY="sync: installed, 跳过删除"; log_info "跳过删除"; return; }
+                [[ "$answer" != "y" && "$answer" != "Y" ]] && {
+                    LOG_SUMMARY="sync: installed, 跳过删除"
+                    aur_audit_append_summary
+                    log_info "跳过删除"; return
+                }
             fi
-            echo "$to_remove" | xargs sudo pacman -Rns --noconfirm
+            echo "${to_remove}" | xargs sudo pacman -Rns --noconfirm
             log_success "多余包已删除"
         fi
     fi
 
     local ipac iaur
-    ipac=$(echo "$to_install_pac" | grep -c . || echo 0)
-    iaur=$(echo "$to_install_aur" | grep -c . || echo 0)
+    ipac=$(echo "${to_install_pac}" | grep -c . || true)
+    iaur=$(echo "${to_install_aur}" | grep -c . || true)
     LOG_SUMMARY="sync: installed ${ipac} pac + ${iaur} aur"
-    [[ "$ipac" -eq 0 && "$iaur" -eq 0 ]] && log_success "所有声明的包已安装"
+    aur_audit_append_summary
+    if [[ "${ipac}" -eq 0 && "${iaur}" -eq 0 ]]; then
+        log_success "所有声明的包已安装"
+    fi
 }
 
 # --- 预检: 交互选择并删除候选包（只在用户明确确认后执行）---
@@ -447,19 +600,56 @@ cmd_update() {
     sudo pacman -Syu --noconfirm "${IGNORE_ARGS[@]}" || UPDATE_FAILED=true
     log_success "官方仓库更新完成"
 
+    # 包数据库已刷新：待升级 AUR 包 = yay -Quq ∩ pacman -Qm。
+    local -a aur_pending=()
+    local quq="" aur_installed="" p v=""
+    AUR_OLD_VERSIONS=()
+    if command -v yay >/dev/null 2>&1; then
+        quq=$(yay -Quq 2>/dev/null | LC_ALL=C sort -u || true)
+        aur_installed=$(pacman -Qm --color never 2>/dev/null | awk '{print $1}' | LC_ALL=C sort -u || true)
+        if [[ -n "${quq}" && -n "${aur_installed}" ]]; then
+            local pending_list=""
+            pending_list=$(comm -12 <(printf '%s\n' "${quq}") <(printf '%s\n' "${aur_installed}") || true)
+            while IFS= read -r p; do
+                [[ -n "${p}" ]] && aur_pending+=("${p}")
+            done <<< "${pending_list}"
+        fi
+    fi
+    for p in "${aur_pending[@]}"; do
+        v=$(pacman -Q "${p}" 2>/dev/null | awk '{print $2}' || true)
+        [[ -n "${v}" ]] && AUR_OLD_VERSIONS["${p}"]="${v}"
+    done
+
+    gate_aur_packages "${aur_pending[@]}"
+    local -a aur_rejected=("${AUR_SKIPPED[@]}")
+    for p in "${aur_rejected[@]}"; do
+        IGNORE_ARGS+=(--ignore "${p}")
+    done
+    if (( ${#aur_rejected[@]} > 0 )); then
+        log_warn "aur-audit: 跳过 ${#aur_rejected[@]} 个 AUR 升级（--ignore 仅传给 yay）"
+    fi
+
     log_info "更新 AUR..."
     yay -Syu --noconfirm "${IGNORE_ARGS[@]}" || UPDATE_FAILED=true
     log_success "AUR 更新完成"
 
     local orphan
     orphan=$(pacman -Qdt 2>/dev/null | wc -l) || orphan=0
-    if [[ "$UPDATE_FAILED" == "true" ]]; then
+    if [[ "${UPDATE_FAILED}" == "true" ]]; then
         LOG_SUMMARY="update: 部分失败 (查看上方错误)"
         log_warn "更新过程中有包安装失败，请检查输出"
     else
         LOG_SUMMARY="update: 完成, ${orphan} orphans"
     fi
-    [[ "$orphan" -gt 0 ]] && log_warn "${orphan} 个孤立包: pkg.sh orphans"
+    [[ "${orphan}" -gt 0 ]] && log_warn "${orphan} 个孤立包: pkg.sh orphans"
+
+    aur_audit_postverify "${aur_rejected[@]}"
+    aur_audit_append_summary
+    if [[ "${AUR_POSTVERIFY_FAILED}" == true ]]; then
+        log_error "aur-audit: post-verify failed"
+        LOG_SUMMARY="${LOG_SUMMARY}; aur-audit: post-verify failed"
+        exit 1
+    fi
     log_success "全系统更新完成"
 }
 
@@ -554,6 +744,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --prune)   PRUNE=true; shift ;;
         --yes|-y)  SKIP_CONFIRM=true; shift ;;
+        --allow-aur-risk) ALLOW_AUR_RISK=true; shift ;;
         -h|--help) usage ;;
         *)         log_error "未知参数: $1"; exit 1 ;;
     esac

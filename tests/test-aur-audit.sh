@@ -26,6 +26,95 @@ audit_env() {
     bash "$AUDIT" "$@"
 }
 
+# --- pkg.sh 集成测试脚手架（全部使用临时目录内的假 shim）-----------------------
+
+pkg_make_config() {
+    local dir="$1"
+    mkdir -p "$dir"
+    cat > "$dir/audit-config.yaml" <<'EOF'
+security:
+  aur_audit:
+    enabled: true
+    block_score: 60
+    max_dep_depth: 2
+    cache_ttl_hours: 24
+    request_timeout_seconds: 15
+    trusted_domains: [github.com, gitlab.com, aur.archlinux.org, codeberg.org]
+    allow: []
+EOF
+}
+
+pkg_make_inventory() {
+    local dir="$1" p
+    {
+        printf 'packages:\n  pacman:\n'
+        while IFS= read -r p; do
+            [[ -n "$p" ]] && printf '    - %s\n' "$p"
+        done < "$dir/pacman.txt"
+        printf '  aur:\n'
+        while IFS= read -r p; do
+            [[ -n "$p" ]] && printf '    - %s\n' "$p"
+        done < "$dir/aur.txt"
+    } > "$dir/inventory.yaml"
+}
+
+pkg_make_shims() {
+    local dir="$1" bin="$1/bin"
+    mkdir -p "$bin" "$dir/tmp"
+    cat > "$bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf 'sudo %s\n' "$*" >> "$PKG_TEST_DIR/calls.log"
+exec "$@"
+EOF
+    cat > "$bin/pacman" <<'EOF'
+#!/usr/bin/env bash
+printf 'pacman %s\n' "$*" >> "$PKG_TEST_DIR/calls.log"
+case "${1:-}" in
+    -Qe) cat "$PKG_TEST_DIR/explicit-installed" 2>/dev/null || true ;;
+    -Qm) cat "$PKG_TEST_DIR/aur-installed" 2>/dev/null || true ;;
+    -Q)
+        p="${2:-}"
+        v=$(cat "$PKG_TEST_DIR/version-$p" 2>/dev/null || printf '1.0-1')
+        printf '%s %s\n' "$p" "$v"
+        ;;
+esac
+exit 0
+EOF
+    cat > "$bin/yay" <<'EOF'
+#!/usr/bin/env bash
+printf 'yay %s\n' "$*" >> "$PKG_TEST_DIR/calls.log"
+case "${1:-}" in
+    -Quq) cat "$PKG_TEST_DIR/quq" 2>/dev/null || true ;;
+    -Syu)
+        if [[ -f "$PKG_TEST_DIR/mutate" ]]; then
+            while IFS= read -r p; do
+                [[ -z "$p" ]] && continue
+                printf '{"Name":"%s","Version":"9.9.9-1","NumVotes":5,"Popularity":0.5,"Maintainer":"x"}\n' "$p" \
+                    > "$AUR_AUDIT_FIXTURE_DIR/$p.meta.json"
+            done < "$PKG_TEST_DIR/mutate"
+        fi
+        ;;
+esac
+exit 0
+EOF
+    chmod +x "$bin/sudo" "$bin/pacman" "$bin/yay"
+    : > "$dir/calls.log"
+}
+
+pkg_run() {
+    local dir="$1"; shift
+    PATH="$dir/bin:$PATH" \
+    PKG_TEST_DIR="$dir" \
+    PKG_INVENTORY="$dir/inventory.yaml" \
+    PKG_LOG_FILE="$dir/ops-log.md" \
+    AUR_AUDIT_FIXTURE_DIR="${PKG_FIXTURES:-$FIXTURES}" \
+    AUR_AUDIT_CONFIG="${PKG_AUDIT_CONFIG:-$dir/audit-config.yaml}" \
+    AUR_AUDIT_CACHE_DIR="$dir/cache" \
+    AUR_AUDIT_REPORT_DIR="$dir/reports" \
+    TMPDIR="$dir/tmp" \
+        bash "${PKG_BIN:-$PROJECT_ROOT/scripts/pkg.sh}" "$@"
+}
+
 PASS_COUNT=0
 FAIL_COUNT=0
 ASSERT_FAILED=false
@@ -644,6 +733,235 @@ test_gate_depth3_only_reported() {
         "depth-3 AUR dep only recorded as D1 finding (evidence=deeper)"
 }
 
+# --- pkg.sh 集成测试 -----------------------------------------------------------
+
+test_pkg_sync_gate_skips_declined() {
+    local d="$TMP_ROOT/pkg-sync-gate" rc=0
+    mkdir -p "$d"
+    printf 'demo-official 1.0-1\n' > "$d/explicit-installed"
+    printf 'demo-installed 1.0-1\n' > "$d/aur-installed"
+    printf 'demo-new\n' > "$d/pacman.txt"
+    printf 'demo-safe\ndemo-risky\n' > "$d/aur.txt"
+    pkg_make_config "$d"
+    pkg_make_inventory "$d"
+    pkg_make_shims "$d"
+
+    pkg_run "$d" sync --yes </dev/null >"$d/stdout" 2>"$d/stderr" || rc=$?
+    assert_eq 0 "$rc" "pkg.sh sync exit code"
+
+    local yay_line
+    yay_line=$(grep -E '^yay -S ' "$d/calls.log" || true)
+    assert_contains "$yay_line" "demo-safe" "yay installs approved demo-safe"
+    if [[ "$yay_line" == *demo-risky* ]]; then
+        ASSERT_FAILED=true
+        printf '    [FAIL] declined demo-risky was passed to yay: %s\n' "$yay_line" >&2
+    else
+        printf '    [OK] declined demo-risky not passed to yay\n'
+    fi
+    assert_contains "$(cat "$d/ops-log.md" 2>/dev/null)" \
+        "aur-audit: skipped=[demo-risky]" "LOG_SUMMARY records declined AUR package"
+    assert_contains "$(cat "$d/calls.log")" \
+        "sudo pacman -S --needed --noconfirm demo-new" "official pacman install unchanged"
+}
+
+test_pkg_update_ignore_and_postverify() {
+    local d="$TMP_ROOT/pkg-update-gate" rc=0
+    mkdir -p "$d" "$d/fixtures"
+    cp -a "$FIXTURES/." "$d/fixtures/"
+    printf '{"Name":"demo-risky","Version":"1.0-1","NumVotes":5,"Popularity":0.5,"Maintainer":"x"}\n' \
+        > "$d/fixtures/demo-risky.meta.json"
+    printf '{"Name":"demo-safe","Version":"1.0-1","NumVotes":5,"Popularity":0.5,"Maintainer":"x"}\n' \
+        > "$d/fixtures/demo-safe.meta.json"
+    printf 'demo-installed 1.0-1\n' > "$d/explicit-installed"
+    printf 'demo-safe 1.0-1\ndemo-risky 1.0-1\n' > "$d/aur-installed"
+    printf 'demo-safe\ndemo-risky\n' > "$d/quq"
+    printf 'demo-risky\n' > "$d/mutate"
+    : > "$d/pacman.txt"
+    : > "$d/aur.txt"
+    pkg_make_config "$d"
+    pkg_make_inventory "$d"
+    pkg_make_shims "$d"
+    PKG_FIXTURES="$d/fixtures" pkg_run "$d" update --yes \
+        </dev/null >"$d/stdout" 2>"$d/stderr" || rc=$?
+
+    if (( rc != 0 )); then
+        printf '    [OK] update failed after post-verify (rc=%s)\n' "$rc"
+    else
+        ASSERT_FAILED=true
+        printf '    [FAIL] update returned 0 despite post-verify failure\n' >&2
+    fi
+    assert_contains "$(cat "$d/stdout" "$d/stderr")" \
+        "aur-audit: post-verify failed" "post-verify failure message"
+
+    local yay_line pac_line
+    yay_line=$(grep -E '^yay -Syu' "$d/calls.log" || true)
+    pac_line=$(grep -E '^sudo pacman -Syu' "$d/calls.log" || true)
+    assert_contains "$yay_line" "--ignore demo-risky" "yay ignores declined demo-risky"
+    if [[ "$yay_line" == *"--ignore demo-safe"* ]]; then
+        ASSERT_FAILED=true
+        printf '    [FAIL] approved demo-safe was ignored by yay: %s\n' "$yay_line" >&2
+    else
+        printf '    [OK] approved demo-safe not ignored\n'
+    fi
+    if [[ "$pac_line" == *--ignore* ]]; then
+        ASSERT_FAILED=true
+        printf '    [FAIL] audit --ignore leaked into pacman -Syu: %s\n' "$pac_line" >&2
+    else
+        printf '    [OK] no audit --ignore passed to pacman -Syu\n'
+    fi
+}
+
+test_yes_does_not_bypass_gate() {
+    local d="$TMP_ROOT/pkg-yes-gate" rc=0
+    mkdir -p "$d"
+    printf 'demo-new 1.0-1\n' > "$d/explicit-installed"
+    printf 'demo-installed 1.0-1\n' > "$d/aur-installed"
+    : > "$d/pacman.txt"
+    printf 'demo-risky\n' > "$d/aur.txt"
+    pkg_make_config "$d"
+    pkg_make_inventory "$d"
+    pkg_make_shims "$d"
+
+    printf 'y\n' | pkg_run "$d" sync --yes >"$d/stdout" 2>"$d/stderr" || rc=$?
+    assert_eq 0 "$rc" "pkg.sh sync --yes exit code"
+    local yay_line
+    yay_line=$(grep -E '^yay -S ' "$d/calls.log" || true)
+    if [[ "$yay_line" == *demo-risky* ]]; then
+        ASSERT_FAILED=true
+        printf '    [FAIL] --yes bypassed the gate with piped stdin: %s\n' "$yay_line" >&2
+    else
+        printf '    [OK] --yes still skips BLOCK package with piped stdin\n'
+    fi
+    assert_contains "$(cat "$d/ops-log.md" 2>/dev/null)" \
+        "aur-audit: skipped=[demo-risky]" "--yes still records skipped package"
+
+    pkg_run "$d" sync --yes </dev/null >"$d/stdout2" 2>"$d/stderr2" || rc=$?
+    assert_eq 0 "$rc" "pkg.sh sync --yes (/dev/null) exit code"
+    if grep -qE '^yay -S .*demo-risky' "$d/calls.log"; then
+        ASSERT_FAILED=true
+        printf '    [FAIL] --yes bypassed the gate with no tty\n' >&2
+    else
+        printf '    [OK] --yes still skips BLOCK package with no tty\n'
+    fi
+}
+
+test_pkg_sync_allow_aur_risk_bypass() {
+    local d="$TMP_ROOT/pkg-allow-risk" rc=0
+    mkdir -p "$d"
+    printf 'demo-new 1.0-1\n' > "$d/explicit-installed"
+    printf 'demo-installed 1.0-1\n' > "$d/aur-installed"
+    : > "$d/pacman.txt"
+    printf 'demo-risky\n' > "$d/aur.txt"
+    pkg_make_config "$d"
+    pkg_make_inventory "$d"
+    pkg_make_shims "$d"
+
+    pkg_run "$d" sync --yes --allow-aur-risk </dev/null >"$d/stdout" 2>"$d/stderr" || rc=$?
+    assert_eq 0 "$rc" "pkg.sh sync --allow-aur-risk exit code"
+    assert_contains "$(grep -E '^yay -S ' "$d/calls.log" || true)" \
+        "demo-risky" "--allow-aur-risk installs the risky package"
+    assert_contains "$(cat "$d/stdout")" "allow-aur-risk" "--allow-aur-risk logs a WARN"
+    if grep -q 'aur-audit: skipped=' "$d/ops-log.md" 2>/dev/null; then
+        ASSERT_FAILED=true
+        printf '    [FAIL] bypass should not record skipped packages\n' >&2
+    else
+        printf '    [OK] bypass records no skipped packages\n'
+    fi
+}
+
+test_pkg_sync_gate_failure_fail_closed() {
+    local d="$TMP_ROOT/pkg-sync-error" rc=0
+    mkdir -p "$d"
+    printf 'demo-official 1.0-1\n' > "$d/explicit-installed"
+    printf 'demo-installed 1.0-1\n' > "$d/aur-installed"
+    printf 'demo-new\n' > "$d/pacman.txt"
+    printf 'demo-safe\ndemo-risky\n' > "$d/aur.txt"
+    pkg_make_config "$d"
+    pkg_make_inventory "$d"
+    pkg_make_shims "$d"
+
+    PKG_AUDIT_CONFIG='bad;path' pkg_run "$d" sync --yes \
+        </dev/null >"$d/stdout" 2>"$d/stderr" || rc=$?
+    assert_eq 0 "$rc" "pkg.sh sync exit code stays 0 on auditor failure"
+    if grep -qE '^yay -S ' "$d/calls.log"; then
+        ASSERT_FAILED=true
+        printf '    [FAIL] AUR install proceeded after gate failure\n' >&2
+    else
+        printf '    [OK] all AUR installs skipped on gate failure\n'
+    fi
+    assert_contains "$(cat "$d/stdout" "$d/stderr")" "ERROR" "auditor failure logged as ERROR"
+    assert_contains "$(cat "$d/calls.log")" \
+        "sudo pacman -S --needed --noconfirm demo-new" "official pacman install proceeds"
+    assert_contains "$(cat "$d/ops-log.md" 2>/dev/null)" \
+        "aur-audit: skipped=[demo-risky,demo-safe]" "all AUR packages recorded as skipped"
+}
+
+test_pkg_update_gate_failure_fail_closed() {
+    local d="$TMP_ROOT/pkg-update-error" rc=0
+    mkdir -p "$d" "$d/fixtures"
+    cp -a "$FIXTURES/." "$d/fixtures/"
+    printf '{"Name":"demo-risky","Version":"1.0-1","NumVotes":5,"Popularity":0.5,"Maintainer":"x"}\n' \
+        > "$d/fixtures/demo-risky.meta.json"
+    printf '{"Name":"demo-safe","Version":"1.0-1","NumVotes":5,"Popularity":0.5,"Maintainer":"x"}\n' \
+        > "$d/fixtures/demo-safe.meta.json"
+    printf 'demo-installed 1.0-1\n' > "$d/explicit-installed"
+    printf 'demo-safe 1.0-1\ndemo-risky 1.0-1\n' > "$d/aur-installed"
+    printf 'demo-safe\ndemo-risky\n' > "$d/quq"
+    : > "$d/pacman.txt"
+    : > "$d/aur.txt"
+    pkg_make_config "$d"
+    pkg_make_inventory "$d"
+    pkg_make_shims "$d"
+
+    PKG_AUDIT_CONFIG='bad;path' PKG_FIXTURES="$d/fixtures" pkg_run "$d" update --yes \
+        </dev/null >"$d/stdout" 2>"$d/stderr" || rc=$?
+    assert_eq 0 "$rc" "update exit stays 0 on auditor failure"
+    local yay_line pac_line
+    yay_line=$(grep -E '^yay -Syu' "$d/calls.log" || true)
+    pac_line=$(grep -E '^sudo pacman -Syu' "$d/calls.log" || true)
+    assert_contains "$yay_line" "--ignore demo-risky" "all AUR upgrades ignored on gate failure"
+    assert_contains "$yay_line" "--ignore demo-safe" "all AUR upgrades ignored (safe too)"
+    if [[ "$pac_line" == *--ignore* ]]; then
+        ASSERT_FAILED=true
+        printf '    [FAIL] gate --ignore leaked into pacman -Syu\n' >&2
+    else
+        printf '    [OK] pacman -Syu unaffected by gate failure\n'
+    fi
+    assert_contains "$(cat "$d/stdout" "$d/stderr")" "ERROR" "auditor failure logged as ERROR"
+    assert_contains "$(cat "$d/ops-log.md" 2>/dev/null)" \
+        "aur-audit: gate failed" "LOG_SUMMARY marks gate failure"
+}
+
+test_pkg_sync_disabled_config_bypass() {
+    local d="$TMP_ROOT/pkg-sync-disabled" rc=0
+    mkdir -p "$d"
+    printf 'demo-official 1.0-1\n' > "$d/explicit-installed"
+    printf 'demo-installed 1.0-1\n' > "$d/aur-installed"
+    : > "$d/pacman.txt"
+    printf 'demo-risky\n' > "$d/aur.txt"
+    pkg_make_config "$d"
+    pkg_make_inventory "$d"
+    pkg_make_shims "$d"
+    cat > "$d/disabled.yaml" <<'EOF'
+security:
+  aur_audit:
+    enabled: false
+EOF
+
+    PKG_AUDIT_CONFIG="$d/disabled.yaml" pkg_run "$d" sync --yes \
+        </dev/null >"$d/stdout" 2>"$d/stderr" || rc=$?
+    assert_eq 0 "$rc" "disabled config sync exit code"
+    assert_contains "$(grep -E '^yay -S ' "$d/calls.log" || true)" \
+        "demo-risky" "disabled config bypasses gate"
+    assert_contains "$(cat "$d/stdout" "$d/stderr")" "disabled" "disabled config logs WARN"
+    if grep -q 'aur-audit: skipped=' "$d/ops-log.md" 2>/dev/null; then
+        ASSERT_FAILED=true
+        printf '    [FAIL] disabled config recorded skipped packages\n' >&2
+    else
+        printf '    [OK] disabled config records no skipped packages\n'
+    fi
+}
+
 # --- 运行 ---------------------------------------------------------------------
 
 filters=("$@")
@@ -659,6 +977,34 @@ should_run() {
 printf '========================================\n'
 printf ' AUR 静态分析器测试\n'
 printf '========================================\n'
+
+if should_run test_pkg_sync_gate_skips_declined; then
+    run_test test_pkg_sync_gate_skips_declined test_pkg_sync_gate_skips_declined
+fi
+
+if should_run test_pkg_update_ignore_and_postverify; then
+    run_test test_pkg_update_ignore_and_postverify test_pkg_update_ignore_and_postverify
+fi
+
+if should_run test_yes_does_not_bypass_gate; then
+    run_test test_yes_does_not_bypass_gate test_yes_does_not_bypass_gate
+fi
+
+if should_run test_pkg_sync_allow_aur_risk_bypass; then
+    run_test test_pkg_sync_allow_aur_risk_bypass test_pkg_sync_allow_aur_risk_bypass
+fi
+
+if should_run test_pkg_sync_gate_failure_fail_closed; then
+    run_test test_pkg_sync_gate_failure_fail_closed test_pkg_sync_gate_failure_fail_closed
+fi
+
+if should_run test_pkg_update_gate_failure_fail_closed; then
+    run_test test_pkg_update_gate_failure_fail_closed test_pkg_update_gate_failure_fail_closed
+fi
+
+if should_run test_pkg_sync_disabled_config_bypass; then
+    run_test test_pkg_sync_disabled_config_bypass test_pkg_sync_disabled_config_bypass
+fi
 
 if should_run test_gate_tsv_and_default_deny; then
     run_test test_gate_tsv_and_default_deny test_gate_tsv_and_default_deny
