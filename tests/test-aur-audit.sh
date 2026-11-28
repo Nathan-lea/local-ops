@@ -11,7 +11,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 ANALYZER="$PROJECT_ROOT/scripts/security/lib/aur-analyze.py"
-AUDIT="$PROJECT_ROOT/scripts/security/aur-audit.sh"
+AUDIT="${AUR_AUDIT_BIN:-$PROJECT_ROOT/scripts/security/aur-audit.sh}"
 FIXTURES="$PROJECT_ROOT/tests/fixtures/aur"
 CANARY="/tmp/opencode/aur-audit-must-not-exist"
 TRUSTED="github.com,gitlab.com,aur.archlinux.org,codeberg.org"
@@ -390,6 +390,260 @@ EOF
     assert_eq "false" "$(json_field "$out_vcs" 'any(.findings[]; .id == "P7")')" "multi-line SKIP exempt for VCS"
 }
 
+test_gate_tsv_and_default_deny() {
+    local tmp="$TMP_ROOT/gate-basic" out="$TMP_ROOT/gate-basic.tsv"
+    local stdout="$tmp.stdout" stderr="$tmp.stderr" rc=0
+    mkdir -p "$tmp"
+    AUR_AUDIT_FIXTURE_DIR="$FIXTURES" \
+    AUR_AUDIT_CACHE_DIR="$tmp/cache" \
+    AUR_AUDIT_REPORT_DIR="$tmp/reports" \
+        bash "$AUDIT" gate --out "$out" demo-safe demo-risky \
+        </dev/null >"$stdout" 2>"$stderr" || rc=$?
+    assert_eq 0 "$rc" "gate exit code (all packages processed)"
+    if [[ -f "$out" ]]; then
+        printf '    [OK] gate TSV file created\n'
+    else
+        ASSERT_FAILED=true
+        printf '    [FAIL] gate TSV file missing\n' >&2
+    fi
+
+    local -a rows=()
+    if [[ -f "$out" ]]; then
+        mapfile -t rows < "$out"
+    fi
+    assert_eq 2 "${#rows[@]}" "gate TSV row count"
+
+    local pkg verdict score reason
+    if (( ${#rows[@]} > 0 )); then
+        IFS=$'\t' read -r pkg verdict score reason <<<"${rows[0]}"
+        assert_eq "demo-safe" "$pkg" "row 1 package"
+        assert_eq "ALLOW" "$verdict" "row 1 verdict"
+        assert_eq "" "$reason" "row 1 reason empty (approved)"
+        assert_eq "true" "$(printf '%s' "$score" | jq -r 'type == "number"' 2>/dev/null || true)" \
+            "row 1 score is numeric"
+    fi
+    if (( ${#rows[@]} > 1 )); then
+        IFS=$'\t' read -r pkg verdict score reason <<<"${rows[1]}"
+        assert_eq "demo-risky" "$pkg" "row 2 package"
+        assert_eq "BLOCK" "$verdict" "row 2 verdict"
+        if [[ -n "$reason" ]]; then
+            printf '    [OK] row 2 has non-empty skip reason (%s)\n' "$reason"
+        else
+            ASSERT_FAILED=true
+            printf '    [FAIL] row 2 reason is empty\n' >&2
+        fi
+    fi
+    assert_contains "$(cat "$stdout")" "WARN" "WARN summary on stdout"
+}
+
+test_gate_recursive_deps() {
+    local tmp="$TMP_ROOT/gate-deps" out="$TMP_ROOT/gate-deps.tsv"
+    local stdout="$tmp.stdout" stderr="$tmp.stderr" rc=0
+    mkdir -p "$tmp"
+    AUR_AUDIT_FIXTURE_DIR="$FIXTURES" \
+    AUR_AUDIT_CACHE_DIR="$tmp/cache" \
+    AUR_AUDIT_REPORT_DIR="$tmp/reports" \
+        bash "$AUDIT" gate --out "$out" demo-parent \
+        </dev/null >"$stdout" 2>"$stderr" || rc=$?
+    assert_eq 0 "$rc" "gate with AUR dep exit code"
+
+    local -a rows=()
+    [[ -f "$out" ]] && mapfile -t rows < "$out"
+    assert_eq 1 "${#rows[@]}" "only the top-level package is in TSV"
+    local pkg verdict score reason
+    if (( ${#rows[@]} > 0 )); then
+        IFS=$'\t' read -r pkg verdict score reason <<<"${rows[0]}"
+        assert_eq "demo-parent" "$pkg" "top-level row package"
+        assert_eq "BLOCK" "$verdict" "top-level skipped when dep blocked"
+        assert_contains "$reason" "dep:demo-risky" "reason names the blocked dep"
+    fi
+    if grep -q '^demo-risky[[:space:]]' "$out" 2>/dev/null; then
+        ASSERT_FAILED=true
+        printf '    [FAIL] blocked dep appears as its own TSV row\n' >&2
+    else
+        printf '    [OK] blocked dep is not emitted as an approved row\n'
+    fi
+
+    local report
+    report=$(find "$tmp/reports" -type f -name '*_demo-parent.json' -print -quit 2>/dev/null || true)
+    if [[ -n "$report" ]] && jq -e . "$report" >/dev/null 2>&1; then
+        assert_eq "true" "$(json_field "$(cat "$report")" 'any(.findings[]?; .id == "D1")')" \
+            "D1 dep finding recorded in top-level JSON report"
+    else
+        ASSERT_FAILED=true
+        printf '    [FAIL] top-level JSON report missing\n' >&2
+    fi
+}
+
+test_gate_rejects_bad_pkgname() {
+    local tmp="$TMP_ROOT/gate-badname"
+    local out="$tmp/out.tsv" rc=0
+    mkdir -p "$tmp"
+    rm -f "$CANARY"
+    local err="$tmp/stderr"
+    AUR_AUDIT_CACHE_DIR="$tmp/cache" AUR_AUDIT_REPORT_DIR="$tmp/reports" \
+    AUR_AUDIT_FIXTURE_DIR="$FIXTURES" \
+        bash "$AUDIT" gate --out "$out" 'x; rm -rf /' \
+        </dev/null >"$tmp/stdout" 2>"$err" || rc=$?
+    assert_eq 2 "$rc" "gate invalid pkgname exit code 2 (usage error)"
+    assert_contains "$(cat "$err")" "invalid package name" "gate invalid pkgname message"
+    if [[ -e "$out" ]]; then
+        ASSERT_FAILED=true
+        printf '    [FAIL] gate wrote TSV for invalid pkgname\n' >&2
+    else
+        printf '    [OK] gate wrote no TSV for invalid pkgname\n'
+    fi
+    if [[ -e "$CANARY" ]]; then
+        ASSERT_FAILED=true
+        printf '    [FAIL] injected command was executed: %s\n' "$CANARY" >&2
+    else
+        printf '    [OK] injected command was not executed\n'
+    fi
+}
+
+test_gate_yes_does_not_bypass() {
+    local tmp="$TMP_ROOT/gate-yes"
+    local out="$tmp/out.tsv" rc=0
+    mkdir -p "$tmp"
+    AUR_AUDIT_CACHE_DIR="$tmp/cache" AUR_AUDIT_REPORT_DIR="$tmp/reports" \
+    AUR_AUDIT_FIXTURE_DIR="$FIXTURES" \
+        bash "$AUDIT" gate --yes --out "$out" demo-risky \
+        </dev/null >"$tmp/stdout" 2>"$tmp/stderr" || rc=$?
+    assert_eq 0 "$rc" "--yes gate exit code"
+    local pkg verdict score reason
+    IFS=$'\t' read -r pkg verdict score reason < "$out"
+    assert_eq "demo-risky" "$pkg" "--yes row package"
+    assert_eq "BLOCK" "$verdict" "--yes does not change verdict"
+    assert_eq "declined" "$reason" "--yes does not bypass no-tty default deny"
+}
+
+test_gate_whitelist_reports_without_prompt() {
+    local tmp="$TMP_ROOT/gate-allow"
+    local out="$tmp/out.tsv" cfg="$tmp/config.yaml" rc=0
+    mkdir -p "$tmp"
+    cat > "$cfg" <<'EOF'
+security:
+  aur_audit:
+    enabled: true
+    block_score: 60
+    max_dep_depth: 2
+    cache_ttl_hours: 24
+    request_timeout_seconds: 15
+    trusted_domains: [github.com, gitlab.com, aur.archlinux.org, codeberg.org]
+    allow:
+      - demo-risky
+EOF
+    AUR_AUDIT_CONFIG="$cfg" AUR_AUDIT_CACHE_DIR="$tmp/cache" \
+    AUR_AUDIT_REPORT_DIR="$tmp/reports" AUR_AUDIT_FIXTURE_DIR="$FIXTURES" \
+        bash "$AUDIT" gate --out "$out" demo-risky \
+        </dev/null >"$tmp/stdout" 2>"$tmp/stderr" || rc=$?
+    assert_eq 0 "$rc" "whitelisted gate exit code"
+    local pkg verdict score reason
+    IFS=$'\t' read -r pkg verdict score reason < "$out"
+    assert_eq "demo-risky" "$pkg" "whitelist row package"
+    assert_eq "ALLOW" "$verdict" "whitelisted package emitted as ALLOW"
+    assert_eq "" "$reason" "whitelisted package approved without prompt"
+    local report
+    report=$(find "$tmp/reports" -type f -name '*_demo-risky.json' -print -quit 2>/dev/null || true)
+    assert_eq "true" "$(json_field "$(cat "$report" 2>/dev/null)" '.package == "demo-risky"')" \
+        "whitelisted package still has JSON report"
+}
+
+test_gate_disabled_config_exit4() {
+    local tmp="$TMP_ROOT/gate-disabled"
+    local out="$tmp/out.tsv" cfg="$tmp/config.yaml" rc=0
+    mkdir -p "$tmp"
+    cat > "$cfg" <<'EOF'
+security:
+  aur_audit:
+    enabled: false
+EOF
+    AUR_AUDIT_CONFIG="$cfg" AUR_AUDIT_CACHE_DIR="$tmp/cache" \
+    AUR_AUDIT_REPORT_DIR="$tmp/reports" AUR_AUDIT_FIXTURE_DIR="$FIXTURES" \
+        bash "$AUDIT" gate --out "$out" demo-safe demo-risky \
+        </dev/null >"$tmp/stdout" 2>"$tmp/stderr" || rc=$?
+    assert_eq 4 "$rc" "disabled config gate exit code 4 (bypass)"
+    assert_eq 2 "$(wc -l < "$out")" "disabled config still writes all rows"
+    assert_contains "$(cat "$out")" $'demo-risky\tALLOW\t0\t' "disabled config approves risky package"
+    assert_contains "$(cat "$tmp/stderr")" "disabled" "disabled config warns"
+}
+
+test_gate_internal_error_exit3_no_tsv() {
+    local tmp="$TMP_ROOT/gate-error"
+    local out="$tmp/out.tsv" rc=0
+    mkdir -p "$tmp"
+    AUR_AUDIT_CONFIG='bad;path' AUR_AUDIT_CACHE_DIR="$tmp/cache" \
+    AUR_AUDIT_REPORT_DIR="$tmp/reports" AUR_AUDIT_FIXTURE_DIR="$FIXTURES" \
+        bash "$AUDIT" gate --out "$out" demo-safe demo-risky \
+        </dev/null >"$tmp/stdout" 2>"$tmp/stderr" || rc=$?
+    assert_eq 3 "$rc" "config parse failure gate exit code 3"
+    if [[ -e "$out" ]]; then
+        ASSERT_FAILED=true
+        printf '    [FAIL] partial TSV written on internal error\n' >&2
+    else
+        printf '    [OK] no TSV written on internal error (fail-closed)\n'
+    fi
+
+    local empty_fixture="$tmp/empty-fixture" rc2=0 out2="$tmp/out2.tsv"
+    mkdir -p "$empty_fixture"
+    AUR_AUDIT_CACHE_DIR="$tmp/cache2" AUR_AUDIT_REPORT_DIR="$tmp/reports2" \
+    AUR_AUDIT_FIXTURE_DIR="$empty_fixture" \
+        bash "$AUDIT" gate --out "$out2" demo-safe \
+        </dev/null >"$tmp/stdout2" 2>"$tmp/stderr2" || rc2=$?
+    assert_eq 3 "$rc2" "both data sources unavailable gate exit code 3"
+    if [[ -e "$out2" ]]; then
+        ASSERT_FAILED=true
+        printf '    [FAIL] partial TSV written when both sources unavailable\n' >&2
+    else
+        printf '    [OK] no TSV when both sources unavailable\n'
+    fi
+}
+
+test_gate_unknown_source_escalates() {
+    local tmp="$TMP_ROOT/gate-nosrc"
+    local out="$tmp/out.tsv" rc=0
+    mkdir -p "$tmp"
+    AUR_AUDIT_CACHE_DIR="$tmp/cache" AUR_AUDIT_REPORT_DIR="$tmp/reports" \
+    AUR_AUDIT_FIXTURE_DIR="$FIXTURES" \
+        bash "$AUDIT" gate --out "$out" demo-nosrc \
+        </dev/null >"$tmp/stdout" 2>"$tmp/stderr" || rc=$?
+    assert_eq 0 "$rc" "UNKNOWN_SOURCE gate exit code"
+    local pkg verdict score reason
+    IFS=$'\t' read -r pkg verdict score reason < "$out"
+    assert_eq "demo-nosrc" "$pkg" "UNKNOWN_SOURCE row package"
+    assert_eq "BLOCK" "$verdict" "UNKNOWN_SOURCE escalated to BLOCK"
+    assert_eq "declined" "$reason" "UNKNOWN_SOURCE default denied"
+}
+
+test_gate_depth3_only_reported() {
+    local tmp="$TMP_ROOT/gate-depth"
+    local fixture="$tmp/fixtures" out="$tmp/out.tsv" rc=0
+    local d
+    mkdir -p "$fixture" "$tmp/cache" "$tmp/reports"
+    for d in root mid deep deeper; do
+        mkdir -p "$fixture/$d"
+        printf 'pkgname=%s\npkgver=1.0\npkgrel=1\nsource=()\nsha256sums=()\n' "$d" > "$fixture/$d/PKGBUILD"
+        printf '{"Name":"%s","Version":"1.0-1","NumVotes":5,"Popularity":0.5,"Maintainer":"x"}\n' "$d" \
+            > "$fixture/$d.meta.json"
+    done
+    printf "depends=('mid')\n" >> "$fixture/root/PKGBUILD"
+    printf "depends=('deep')\n" >> "$fixture/mid/PKGBUILD"
+    printf "depends=('deeper')\n" >> "$fixture/deep/PKGBUILD"
+    AUR_AUDIT_CACHE_DIR="$tmp/cache" AUR_AUDIT_REPORT_DIR="$tmp/reports" \
+    AUR_AUDIT_FIXTURE_DIR="$fixture" \
+        bash "$AUDIT" gate --out "$out" root \
+        </dev/null >"$tmp/stdout" 2>"$tmp/stderr" || rc=$?
+    assert_eq 0 "$rc" "depth-3 gate exit code"
+    local pkg verdict score reason
+    IFS=$'\t' read -r pkg verdict score reason < "$out"
+    assert_eq "root" "$pkg" "depth-3 root row"
+    assert_eq "" "$reason" "depth-3 dependency does not block root"
+    local report
+    report=$(find "$tmp/reports" -type f -name '*_root.json' -print -quit 2>/dev/null || true)
+    assert_eq "true" "$(json_field "$(cat "$report" 2>/dev/null)" 'any(.findings[]?; .id == "D1" and (.evidence | contains("deeper")))')" \
+        "depth-3 AUR dep only recorded as D1 finding (evidence=deeper)"
+}
+
 # --- 运行 ---------------------------------------------------------------------
 
 filters=("$@")
@@ -405,6 +659,42 @@ should_run() {
 printf '========================================\n'
 printf ' AUR 静态分析器测试\n'
 printf '========================================\n'
+
+if should_run test_gate_tsv_and_default_deny; then
+    run_test test_gate_tsv_and_default_deny test_gate_tsv_and_default_deny
+fi
+
+if should_run test_gate_recursive_deps; then
+    run_test test_gate_recursive_deps test_gate_recursive_deps
+fi
+
+if should_run test_gate_rejects_bad_pkgname; then
+    run_test test_gate_rejects_bad_pkgname test_gate_rejects_bad_pkgname
+fi
+
+if should_run test_gate_yes_does_not_bypass; then
+    run_test test_gate_yes_does_not_bypass test_gate_yes_does_not_bypass
+fi
+
+if should_run test_gate_whitelist_reports_without_prompt; then
+    run_test test_gate_whitelist_reports_without_prompt test_gate_whitelist_reports_without_prompt
+fi
+
+if should_run test_gate_disabled_config_exit4; then
+    run_test test_gate_disabled_config_exit4 test_gate_disabled_config_exit4
+fi
+
+if should_run test_gate_internal_error_exit3_no_tsv; then
+    run_test test_gate_internal_error_exit3_no_tsv test_gate_internal_error_exit3_no_tsv
+fi
+
+if should_run test_gate_unknown_source_escalates; then
+    run_test test_gate_unknown_source_escalates test_gate_unknown_source_escalates
+fi
+
+if should_run test_gate_depth3_only_reported; then
+    run_test test_gate_depth3_only_reported test_gate_depth3_only_reported
+fi
 
 if should_run test_check_fixture_safe_and_risky; then
     run_test test_check_fixture_safe_and_risky test_check_fixture_safe_and_risky
