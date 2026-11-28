@@ -252,6 +252,7 @@ def main():
             ("│   ├── security/", False, None),
             ("│   │   ├── scan-firewall", False, None),
             ("│   │   ├── scan-docker", False, None),
+            ("│   │   ├── aur-audit.sh", False, None),
             ("│   │   └── ...", False, None),
             ("│   ├── storage/", False, None),
             ("│   ├── network/", False, None),
@@ -289,6 +290,7 @@ def main():
             "Docker Compose 应用管理",
             "systemd 定时自动化",
             "Bats 测试保障质量",
+            "AUR 装前安全闸门（递归依赖）",
         ]
         for n in notes:
             add_bullet(tf2, f"  ▸  {n}", size=14, color=DARK_TEXT)
@@ -305,7 +307,8 @@ def main():
               "sync — 安装缺失包",
               "precheck — 升级前预检（只读/确认后删）",
               "update — 预检 + 全系统更新",
-              "cache / orphans — 缓存和孤立包管理"]),
+              "cache / orphans — 缓存和孤立包管理",
+              "AUR 闸门 — 高风险包默认拦截"]),
             ("docker.sh", "Docker 应用管理",
              ["up / down — 启动 / 停止声明应用",
               "ps / status — 查看状态",
@@ -324,9 +327,14 @@ def main():
               "软件漏洞检查",
               "文件权限检查",
               "审计日志检查"]),
+            ("aur-audit.sh", "AUR 安全审计",
+             ["check — 单包审计（评分/规则/结论）",
+              "scan — 已装 AUR 包体检",
+              "gate — pkg.sh 装前闸门（递归依赖）",
+              "--allow-aur-risk — 显式绕过（--yes 无效）"]),
         ]
         x_start = Inches(MARGIN_L)
-        card_w = Inches((CONTENT_WIDTH - 0.6) / 4)
+        card_w = Inches((CONTENT_WIDTH - 0.8) / 5)
         for i, (name, desc, cmds) in enumerate(scripts_data):
             x = x_start + i * (card_w + Inches(0.2))
             y = Inches(1.5)
@@ -357,9 +365,9 @@ def main():
 
     # ── Slide 6: 快速参考表 ──
     def table_cb(slide):
-        table = make_table(slide, 9, 2,
+        table = make_table(slide, 13, 2,
                            Inches(MARGIN_L), Inches(1.5),
-                           Inches(CONTENT_WIDTH), Inches(4.5))
+                           Inches(CONTENT_WIDTH), Inches(4.8))
         table.columns[0].width = Inches(4)
         table.columns[1].width = Inches(CONTENT_WIDTH - 4)
 
@@ -370,6 +378,10 @@ def main():
             ("预览变更", "./scripts/pkg.sh diff"),
             ("全系统更新（含预检）", "./scripts/pkg.sh update"),
             ("升级前预检", "./scripts/pkg.sh precheck"),
+            ("AUR 单包审计", "./scripts/security/aur-audit.sh check <包名>"),
+            ("已装 AUR 包体检", "./scripts/security/aur-audit.sh scan"),
+            ("AUR 装前闸门", "./scripts/security/aur-audit.sh gate --out <TSV> <包名>..."),
+            ("显式绕过 AUR 风险", "./scripts/pkg.sh sync --allow-aur-risk"),
             ("启动应用", "./scripts/docker-apps.sh up"),
             ("应用状态", "./scripts/docker-apps.sh ps"),
             ("健康检查", "./scripts/health-check.sh"),

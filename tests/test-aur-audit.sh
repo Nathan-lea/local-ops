@@ -962,6 +962,71 @@ EOF
     fi
 }
 
+test_config_section_present() {
+    local cfg out rc key
+    local -a keys=(
+        enabled
+        block_score
+        max_dep_depth
+        cache_ttl_hours
+        request_timeout_seconds
+        trusted_domains
+        allow
+    )
+    local -A expected actual
+    expected=(
+        [enabled]=true
+        [block_score]=60
+        [max_dep_depth]=2
+        [cache_ttl_hours]=24
+        [request_timeout_seconds]=15
+        [trusted_domains]='["github.com","gitlab.com","aur.archlinux.org","codeberg.org"]'
+        [allow]='[]'
+    )
+
+    for cfg in "$PROJECT_ROOT/inventory/local.yaml.example" "$PROJECT_ROOT/inventory/local.yaml"; do
+        if [[ ! -f "$cfg" ]]; then
+            ASSERT_FAILED=true
+            printf '    [FAIL] inventory file missing: %s\n' "$cfg" >&2
+            continue
+        fi
+
+        rc=0
+        out=$(python3 -c '
+import json, sys, yaml
+
+with open(sys.argv[1], encoding="utf-8") as fh:
+    doc = yaml.safe_load(fh) or {}
+audit = (doc.get("security") or {}).get("aur_audit")
+if not isinstance(audit, dict):
+    print("MISSING")
+    sys.exit(0)
+keys = (
+    "enabled", "block_score", "max_dep_depth", "cache_ttl_hours",
+    "request_timeout_seconds", "trusted_domains", "allow",
+)
+for key in keys:
+    print("%s=%s" % (key, json.dumps(audit.get(key), separators=(",", ":"))))
+' "$cfg") || rc=$?
+        assert_eq 0 "$rc" "python3 yaml parse rc (${cfg##*/})"
+        if [[ "$out" == "MISSING" ]]; then
+            ASSERT_FAILED=true
+            printf '    [FAIL] security.aur_audit missing in %s\n' "${cfg##*/}" >&2
+            continue
+        fi
+
+        actual=()
+        while IFS='=' read -r key value; do
+            [[ -n "$key" ]] && actual["$key"]="$value"
+        done <<< "$out"
+
+        for key in "${keys[@]}"; do
+            assert_eq "${expected[$key]}" "${actual[$key]:-<missing>}" \
+                "security.aur_audit.${key} (${cfg##*/})"
+        done
+    done
+}
+
 # --- 运行 ---------------------------------------------------------------------
 
 filters=("$@")
@@ -1064,6 +1129,10 @@ fi
 
 if should_run test_disabled_config_exit4; then
     run_test test_disabled_config_exit4 test_disabled_config_exit4
+fi
+
+if should_run test_config_section_present; then
+    run_test test_config_section_present test_config_section_present
 fi
 
 if should_run test_analyzer_safe_fixture; then

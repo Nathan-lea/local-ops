@@ -78,6 +78,18 @@ security:
       expected_mode: "700"
     - path: ~/.ssh/config
       expected_mode: "600"
+  aur_audit:
+    enabled: true
+    block_score: 60
+    max_dep_depth: 2
+    cache_ttl_hours: 24
+    request_timeout_seconds: 15        # curl / RPC 单次超时
+    trusted_domains:                   # P6 白名单，可增补常用厂商域名
+      - github.com
+      - gitlab.com
+      - aur.archlinux.org
+      - codeberg.org
+    allow: []                          # 包名白名单：跳过闸门但保留报告
 
 # --- 存储配置（预留）---
 storage:
