@@ -1,0 +1,14 @@
+# 测试用安全样本：仅供静态文本分析，禁止 source / 执行
+pkgname=demo-safe
+pkgver=1.2.3
+pkgrel=1
+pkgdesc="Benign fixture for the AUR static analyzer"
+arch=('any')
+url='https://example.com/demo-safe'
+license=('MIT')
+source=('https://github.com/x/demo.tar.gz')
+sha256sums=('abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789')
+
+build() {
+    echo "building demo-safe"
+}
