@@ -208,16 +208,29 @@ gate_aur_packages() {
 
     case "${rc}" in
         0)
-            local row pkg reason p
+            local row pkg verdict score reason p valid
             local -a cols=()
             local -A seen=()
             while IFS= read -r row; do
                 [[ -z "${row}" ]] && continue
                 IFS=$'\t' read -r -a cols <<< "${row}"
                 pkg="${cols[0]:-}"
+                verdict="${cols[1]:-}"
+                score="${cols[2]:-}"
                 reason="${cols[3]:-}"
                 [[ -n "${requested[${pkg}]:-}" ]] || continue
                 seen["${pkg}"]=1
+                # 空原因不再是唯一放行条件：字段缺失/结论非法一律跳过（fail-closed）。
+                # 闸门故障写出空结论行时，旧逻辑会据此批准并安装未经审计的包。
+                valid=false
+                case "${verdict}" in
+                    ALLOW|REVIEW|BLOCK) valid=true ;;
+                esac
+                if [[ -z "${pkg}" || -z "${score}" || "${valid}" != true ]]; then
+                    log_error "aur-audit: 闸门 TSV 行无效（pkg=${pkg}, verdict=${verdict}, score=${score}），按跳过处理"
+                    AUR_SKIPPED+=("${pkg}")
+                    continue
+                fi
                 if [[ -z "${reason}" ]]; then
                     AUR_APPROVED+=("${pkg}")
                 else
@@ -252,7 +265,12 @@ aur_audit_postverify() {
     local pkg old current rc
     for pkg in "$@"; do
         old="${AUR_OLD_VERSIONS[${pkg}]:-}"
-        [[ -n "${old}" ]] || continue
+        # 旧版本没抓到就不是"无事可做"：无法证明版本未变，必须 fail-closed。
+        if [[ -z "${old}" ]]; then
+            log_error "aur-audit: post-verify 缺少旧版本记录: ${pkg}（无法复核，按失败处理）"
+            AUR_POSTVERIFY_FAILED=true
+            continue
+        fi
         current=""
         rc=0
         current=$(bash "${AUR_AUDIT_BIN}" verify "${pkg}" "${old}" 2>/dev/null) || rc=$?

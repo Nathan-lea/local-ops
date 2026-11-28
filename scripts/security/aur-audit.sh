@@ -292,26 +292,31 @@ aur_fetch_pkgbuild() {
 # --- 审计与落盘 -----------------------------------------------------------------
 
 aur_save_outputs() {
-    local pkg="$1" result="$2" tmp
+    # 先同时暂存两份输出，再依次提交；报告先于缓存。
+    # 否则报告写失败时缓存已落地，后续运行会命中缓存"成功"却没有任何 JSON 证据。
+    local pkg="$1" result="$2" cache_tmp="" report_tmp=""
     mkdir -p "${CACHE_DIR}" "${REPORT_DIR}" || return 3
 
-    tmp=$(mktemp "${CACHE_DIR}/.${pkg}.XXXXXX") || return 3
-    if ! printf '%s\n' "${result}" > "${tmp}"; then
-        rm -f -- "${tmp}"
+    cache_tmp=$(mktemp "${CACHE_DIR}/.${pkg}.XXXXXX") || return 3
+    report_tmp=$(mktemp "${REPORT_DIR}/.${pkg}.XXXXXX") || {
+        rm -f -- "${cache_tmp}"
         return 3
-    fi
-    if ! mv -f -- "${tmp}" "${CACHE_DIR}/${pkg}.json"; then
-        rm -f -- "${tmp}"
+    }
+    if ! printf '%s\n' "${result}" > "${cache_tmp}" \
+        || ! printf '%s\n' "${result}" > "${report_tmp}"; then
+        rm -f -- "${cache_tmp}" "${report_tmp}"
         return 3
     fi
 
-    tmp=$(mktemp "${REPORT_DIR}/.${pkg}.XXXXXX") || return 3
-    if ! printf '%s\n' "${result}" > "${tmp}"; then
-        rm -f -- "${tmp}"
+    # 报告是审计证据：必须先落地。报告提交失败时两份暂存都清掉，绝不写缓存。
+    if ! mv -f -- "${report_tmp}" "${REPORT_DIR}/$(date +%F)_${pkg}.json"; then
+        rm -f -- "${cache_tmp}" "${report_tmp}"
         return 3
     fi
-    if ! mv -f -- "${tmp}" "${REPORT_DIR}/$(date +%F)_${pkg}.json"; then
-        rm -f -- "${tmp}"
+    report_tmp=""
+    # 缓存提交失败也返回 3；此时报告已保存，后续运行不会无证据地静默放行。
+    if ! mv -f -- "${cache_tmp}" "${CACHE_DIR}/${pkg}.json"; then
+        rm -f -- "${cache_tmp}"
         return 3
     fi
     return 0
@@ -480,8 +485,9 @@ aur_gate_audit_one() {
     AUR_GATE_LAST_VERDICT=""
     AUR_GATE_LAST_SCORE=0
     AUR_META_JSON=""
-    if ! aur_check_one "${pkg}" false false; then
-        rc=$?
+    # 不能用 `if ! cmd; then rc=$?`：此时 $? 是被取反后的 0，会让审计故障被当成成功。
+    aur_check_one "${pkg}" false false || rc=$?
+    if (( rc != 0 )); then
         (( rc == 2 )) && rc=3   # 非法包名也按 fail-closed 处理
         aur_log_error "gate: 审计失败: ${pkg} (rc=${rc})"
         return "${rc}"
